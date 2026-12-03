@@ -31,6 +31,7 @@ class Settings(BaseSettings):
     stills_limit_minute: int = Field(default=90, ge=1, validation_alias="REEL_STILLS_PER_MINUTE")
     studio_active_generations: int = Field(default=2, ge=1, le=8, validation_alias="STUDIO_ACTIVE_GENERATIONS")
     studio_recover_on_startup: bool = Field(default=False, validation_alias="STUDIO_RECOVER_ON_STARTUP")
+    studio_cleanup_enabled: bool = Field(default=True, validation_alias="STUDIO_CLEANUP_ENABLED")
     studio_export_worker: Literal["inline", "external"] = Field(default="inline", validation_alias="STUDIO_EXPORT_WORKER")
     studio_claim_review: Literal["enforce", "observe"] = Field(default="enforce", validation_alias="STUDIO_CLAIM_REVIEW")
     kimi_only: bool = Field(default=False, validation_alias="STUDIO_KIMI_ONLY")

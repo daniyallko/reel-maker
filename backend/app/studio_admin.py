@@ -5,7 +5,6 @@ import json
 import shutil
 import sqlite3
 import tempfile
-import time
 from collections import defaultdict
 from contextlib import closing
 from math import ceil
@@ -14,6 +13,7 @@ from statistics import median
 
 from app.config import get_settings
 from app.project_access import ProjectAccess, actor_id
+from app.studio.cleanup import cleanup_stills, cleanup_storage
 
 
 def _digest(path: Path) -> str:
@@ -63,21 +63,7 @@ def verify_backup(destination: Path) -> int:
 
 
 def expired_stills(root: Path, days: int, apply: bool) -> int:
-    root = root.resolve()
-    cutoff = time.time() - days * 86400
-    count = 0
-    for entry in root.glob("*/timeline-stills/*/*.webp"):
-        if entry.is_symlink() or not entry.resolve().is_relative_to(root):
-            continue
-        try:
-            if entry.stat().st_mtime >= cutoff:
-                continue
-            if apply:
-                entry.unlink()
-            count += 1
-        except FileNotFoundError:
-            continue
-    return count
+    return cleanup_stills(root, days, apply).files
 
 
 def timing_report(root: Path) -> dict:
@@ -133,6 +119,8 @@ def main():
     expire = commands.add_parser("expire-stills")
     expire.add_argument("--days", type=int, default=30)
     expire.add_argument("--apply", action="store_true")
+    cleanup = commands.add_parser("cleanup", help="Preview files eligible for the 24-hour storage cleanup.")
+    cleanup.add_argument("--apply", action="store_true", help="Delete the eligible files.")
     commands.add_parser("timing-report")
     options = parser.parse_args()
     settings = get_settings()
@@ -150,6 +138,12 @@ def main():
         print(f"Verified {verify_backup(options.destination)} files.")
     elif options.command == "timing-report":
         print(json.dumps(timing_report(settings.data_dir), indent=2))
+    elif options.command == "cleanup":
+        result = cleanup_storage(settings.data_dir, apply=options.apply)
+        action = "removed" if options.apply else "eligible for removal"
+        print(f"{result.files} files {action} ({result.bytes:,} bytes). {result.failures} file errors.")
+        if result.failures:
+            raise SystemExit(1)
     else:
         if options.days < 1:
             parser.error("--days must be at least 1.")

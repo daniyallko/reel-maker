@@ -59,10 +59,13 @@ Pause intake and let workers finish before taking a consistent metadata and medi
 .venv/bin/python -m app.studio_admin backup /var/backups/reel-maker/snapshot-YYYYMMDD
 .venv/bin/python -m app.studio_admin verify-backup /var/backups/reel-maker/snapshot-YYYYMMDD
 .venv/bin/python -m app.studio_admin expire-stills --days 30
+.venv/bin/python -m app.studio_admin cleanup
 .venv/bin/python -m app.studio_admin timing-report
 ```
 
 The thumbnail expiry command only reports candidates by default. Use its `--apply` option after reviewing the count. Thumbnail files are generated again as needed.
+
+The backend sweeps disposable files on startup and every 15 minutes. Files become eligible 24 hours after their last write. The sweep covers timeline thumbnails, generated scores, waveform caches, intermediate frames from completed Studio reels, and abandoned export fragments. It retains source uploads, approved playback and downloads, resumable generation files, and active export inputs. Use `cleanup` for a dry run or `cleanup --apply` for an immediate sweep. Set `STUDIO_CLEANUP_ENABLED=false` in the backend environment to disable scheduled sweeps.
 
 The timing report separates provider wait and execution when timings are available. It also separates export queue, preparation, encoding, and validation times. Compare matched test inputs and runtime settings before using the medians to judge a release.
 

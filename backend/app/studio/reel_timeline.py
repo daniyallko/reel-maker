@@ -148,13 +148,15 @@ def waveform(directory):
     path = directory / "audio/narration.wav"
     stat = path.stat()
     cache = directory / "audio" / f"waveform-{artifact_key(stat.st_mtime_ns, stat.st_size)}.json"
-    if not cache.is_file():
+    try:
+        return json.loads(cache.read_text(encoding="utf-8"))
+    except FileNotFoundError:
         samples = _read_audio(path)
         peaks = [round(float(np.max(np.abs(block))), 3)
                  for start in range(0, len(samples), SAMPLES_PER_FRAME)
                  if (block := samples[start:start + SAMPLES_PER_FRAME]).size]
         _atomic_file(cache, lambda pending: pending.write_text(json.dumps(peaks), encoding="utf-8"))
-    return json.loads(cache.read_text(encoding="utf-8"))
+        return peaks
 
 
 def _score(directory, board, clips, total, variation):
@@ -167,7 +169,11 @@ def _score(directory, board, clips, total, variation):
         score_key += (direction.model_dump(),)
     path = directory / "audio" / f"score-{artifact_key(*score_key)}.wav"
     if path.is_file():
-        return _read_audio(path)
+        try:
+            return _read_audio(path)
+        except subprocess.CalledProcessError:
+            if path.is_file():
+                raise
     rng = np.random.default_rng(int(seed, 16))
     seconds = total / FPS
     t = np.arange(total * SAMPLES_PER_FRAME) / RATE

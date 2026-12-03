@@ -14,6 +14,7 @@ from app.admission import UploadBodyLimit
 from app.project_access import DASHBOARD_ASSERTION, EDITOR_IMAGE, PUBLIC_MEDIA, STUDIO_PROJECT, DashboardIdentity, ProjectAccess
 from app.studio.api import exports as studio_exports, manager as studio_manager, router as studio_router
 from app.studio.api import scene_revisions
+from app.studio.cleanup import run_storage_cleanup
 
 
 @asynccontextmanager
@@ -23,6 +24,8 @@ async def lifespan(_app):
         workers.append(asyncio.create_task(studio_manager.recover_pending()))
     if studio_exports.inline:
         workers.append(asyncio.create_task(studio_exports.run_pending(settings.data_dir)))
+    if settings.studio_cleanup_enabled:
+        workers.append(asyncio.create_task(run_storage_cleanup(settings.data_dir)))
     try:
         yield
     finally:
