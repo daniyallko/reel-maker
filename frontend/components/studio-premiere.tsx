@@ -10,14 +10,16 @@ import type { StudioOutput } from "@/lib/types";
 import { CurtainModal } from "./curtain-modal";
 import { PosterTilt } from "./poster-tilt";
 import { SceneTimeline } from "./scene-timeline";
+import { HtmlReel } from "./html-reel";
 
-export function StudioPremiere({ output, sourceUrl }: { output: StudioOutput; sourceUrl?: string }) {
+export function StudioPremiere({ output, sourceUrl, projectId }: { output: StudioOutput; sourceUrl?: string; projectId?: string }) {
   const video = useRef<HTMLVideoElement>(null);
   const [species, setSpecies] = useState<SpeciesKey>("moth");
   const [settings, setSettings] = useState<GlyphSettings>(DEFAULT_SETTINGS);
   const [currentTime, setCurrentTime] = useState(0);
   const [notice, setNotice] = useState("");
   const [inspecting, setInspecting] = useState(false);
+  const editable = Boolean(output.html_url && projectId);
   const isWebSource = Boolean(sourceUrl?.startsWith("http://") || sourceUrl?.startsWith("https://"));
 
   async function copyScript() {
@@ -32,8 +34,10 @@ export function StudioPremiere({ output, sourceUrl }: { output: StudioOutput; so
 
   return (
     <div className="glyph-page">
-      <GlyphCanvas species={species} settings={settings} />
-      <GlyphTweaks settings={settings} onChange={(key, value) => setSettings((current) => ({ ...current, [key]: value }))} species={species} />
+      {!editable && <>
+        <GlyphCanvas species={species} settings={settings} />
+        <GlyphTweaks settings={settings} onChange={(key, value) => setSettings((current) => ({ ...current, [key]: value }))} species={species} />
+      </>}
       <div className="glyph-page-content">
         <header className="premiere-hero" id="press-kit">
           <div className="premiere-heading">
@@ -48,17 +52,21 @@ export function StudioPremiere({ output, sourceUrl }: { output: StudioOutput; so
         </header>
 
         <div className="premiere-metrics" aria-label="Video metadata">
-          <span>{output.duration.toFixed(0)} sec runtime</span>
+          <span>{output.duration.toFixed(0)} sec {editable ? "original runtime" : "runtime"}</span>
           <span>{output.scenes.length.toString().padStart(2, "0")} scenes</span>
-          <span>{output.bpm} BPM</span>
+          {!editable && <span>{output.bpm} BPM</span>}
           <span>1080 × 1920 / 30 fps</span>
           {output.review_label && <span className="rounded-md border border-white/20 px-2 py-1 text-white/70" role="note">{output.review_label}</span>}
           {output.narration_voice && <span>Narration · {output.narration_voice}</span>}
+          {output.production_provider && (
+            <span title={output.production_models?.join(" · ")}>Direction · {output.production_provider}</span>
+          )}
         </div>
 
-        <div className="premiere-layout">
-          <section className="premiere-player-frame" aria-label="Trailer player">
-            <div className="premiere-player-label mono">FINAL CUT / 9:16</div>
+        <div className={editable ? "premiere-layout premiere-layout-editable" : "premiere-layout"}>
+          <section className="premiere-player-frame" aria-label={editable ? "Reel editor" : "Trailer player"}>
+            <div className="premiere-player-label mono">{editable ? "MOTION EDITOR / 9:16" : "FINAL CUT / 9:16"}</div>
+            {editable && projectId ? <HtmlReel id={projectId} output={output} /> : <>
             <video
               ref={video}
               src={output.trailer_url}
@@ -77,6 +85,7 @@ export function StudioPremiere({ output, sourceUrl }: { output: StudioOutput; so
                 setCurrentTime(time);
               }
             }} />
+            </>}
           </section>
 
           <aside className="premiere-side" aria-label="Press kit">
@@ -84,19 +93,19 @@ export function StudioPremiere({ output, sourceUrl }: { output: StudioOutput; so
               <PosterTilt src={output.thumbnail_url} title={output.title} onOpen={() => setInspecting(true)} />
             </div>
             <div className="premiere-summary">
-              <p className="mono premiere-kicker">NANO BANANA COVER / 9:16</p>
-              <h2>The source, reframed.</h2>
-              <p>Real captures and generated artwork inside one deterministic motion system.</p>
+              <h2>{editable ? "Cover image" : "The source, reframed."}</h2>
               <dl className="premiere-facts">
-                <div><dt>Runtime</dt><dd>{output.duration.toFixed(0)} SEC</dd></div>
-                <div><dt>Scenes</dt><dd>{output.scenes.length.toString().padStart(2, "0")}</dd></div>
-                <div><dt>Beat grid</dt><dd>{output.bpm} BPM</dd></div>
+                {!editable && <>
+                  <div><dt>Runtime</dt><dd>{output.duration.toFixed(0)} SEC</dd></div>
+                  <div><dt>Scenes</dt><dd>{output.scenes.length.toString().padStart(2, "0")}</dd></div>
+                  <div><dt>Beat grid</dt><dd>{output.bpm} BPM</dd></div>
+                </>}
                 {Object.keys(output.critique_scores ?? {}).length > 0 && <div><dt>Director score</dt><dd>{Math.min(...Object.values(output.critique_scores ?? {}))}/10</dd></div>}
               </dl>
               <div className="premiere-downloads">
-                <a href={output.trailer_url} className="btn btn-primary" download><DownloadSimple size={18} aria-hidden="true" /> Download MP4</a>
+                {!editable && <a href={output.trailer_url} className="btn btn-primary" download><DownloadSimple size={18} aria-hidden="true" /> Download MP4</a>}
                 <a href={output.thumbnail_url} className="btn btn-secondary" download><DownloadSimple size={18} aria-hidden="true" /> Download PNG</a>
-                <a href={`/api/studio/projects/${output.trailer_url.split("/")[2]}/download`} className="btn btn-primary" download><DownloadSimple size={18} aria-hidden="true" /> Download all</a>
+                {!editable && <a href={`/api/studio/projects/${projectId || output.trailer_url.split("/")[2]}/download`} className="btn btn-primary" download><DownloadSimple size={18} aria-hidden="true" /> Download all</a>}
               </div>
             </div>
           </aside>
@@ -117,6 +126,7 @@ export function StudioPremiere({ output, sourceUrl }: { output: StudioOutput; so
                 <li key={`${source.url}-${index}`}>
                   <span className="mono">[{index + 1}]</span>
                   {source.url.startsWith("http://") || source.url.startsWith("https://") ? <a href={source.url} target="_blank" rel="noopener noreferrer">{source.title}</a> : <span>{source.title}</span>}
+                  {source.locator && <small>{source.locator}</small>}
                   <p>{source.claim}</p>
                 </li>
               ))}

@@ -10,6 +10,10 @@ BACKEND_DIR = Path(__file__).resolve().parent.parent
 class Settings(BaseSettings):
     kimi_only: bool = Field(default=False, validation_alias="STUDIO_KIMI_ONLY")
     moonshot_api_key: str | None = Field(default=None, validation_alias="MOONSHOT_API_KEY")
+    amd_tokenlab_api_key: str | None = Field(default=None, validation_alias="AMD_TOKENLAB_API_KEY")
+    amd_tokenlab_text_model: str = Field(default="DeepSeek-V4.1-Flash", validation_alias="AMD_TOKENLAB_TEXT_MODEL")
+    amd_tokenlab_backup_text_model: str = Field(default="Qwen3.8-27B", validation_alias="AMD_TOKENLAB_BACKUP_TEXT_MODEL")
+    amd_tokenlab_vision_model: str = Field(default="Gemma-4-31B-IT", validation_alias="AMD_TOKENLAB_VISION_MODEL")
     model_config = SettingsConfigDict(
         env_file=(BACKEND_DIR / ".env", ".env"),
         extra="ignore",

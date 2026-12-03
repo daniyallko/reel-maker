@@ -56,10 +56,14 @@ REQUIRED_CRITERIA = frozenset({
 })
 
 
-def director_review_times(storyboard: Storyboard) -> list[float]:
+def director_review_times(storyboard: Storyboard, include_cuts: bool = False) -> list[float]:
     midpoints = sorted({round((scene.start + scene.end) / 2, 3) for scene in storyboard.scenes})
     extras = sorted({0.6, 1.0, round(storyboard.duration - 0.5, 3)} - set(midpoints))
-    return sorted((midpoints + extras)[:12])
+    if include_cuts:
+        for scene in storyboard.scenes[1:]:
+            first_frame = ceil(scene.start * 30 - 1e-7)
+            extras.extend([(first_frame - 1) / 30, first_frame / 30])
+    return sorted(set(midpoints + extras))
 
 
 def validate_vision_audit(audit: VisionAudit) -> VisionAudit:
@@ -99,6 +103,33 @@ def review_label_for(audit: VisionAudit | None, quality_mode: str) -> str | None
     return None
 
 
+class MotionFrameError(ValueError):
+    def __init__(self, time, message):
+        super().__init__(f"Frame at {time:.3f}s failed: {message}")
+        self.time = time
+
+
+def build_contact_sheet(frames, path, columns=3):
+    contact = Image.new("RGB", (columns * 360, ceil(len(frames) / columns) * 640), "#05060a")
+    draw = ImageDraw.Draw(contact)
+    for index, frame in enumerate(frames):
+        with Image.open(frame) as source:
+            image = source.convert("RGB").resize((360, 640), Image.Resampling.LANCZOS)
+        x = (index % columns) * 360
+        y = (index // columns) * 640
+        contact.paste(image, (x, y))
+        timestamp = frame.stem.rsplit("-", 1)[-1]
+        draw.text((x + 20, y + 18), f"t={timestamp}s", fill="#d4a853")
+    contact.save(path, "PNG")
+    return path
+
+
+def review_sheets(directory, times):
+    frames = [directory / f"frame-{index:02d}-{timestamp:.3f}.png" for index, timestamp in enumerate(times)]
+    return tuple(build_contact_sheet(frames[start:start + 9], directory / f"review-{start // 9}.png")
+                 for start in range(0, len(frames), 9))
+
+
 async def capture_keyframes(html: str, project_dir: Path, times: list[float], validate_clock: bool = False) -> Path:
     audit_dir = project_dir / "audit"
     audit_dir.mkdir(parents=True, exist_ok=True)
@@ -107,36 +138,28 @@ async def capture_keyframes(html: str, project_dir: Path, times: list[float], va
         browser = await playwright.chromium.launch()
         page = await browser.new_page(viewport={"width": 1080, "height": 1920})
         server = await configure_offline_page(page, project_dir)
-        await page.set_content(localize_motion_html(html, project_dir, server.base_url), wait_until="load")
-        if validate_clock:
-            if not await page.evaluate("typeof window.seekTo === 'function'"):
-                await browser.close()
-                server.close()
+        try:
+            await page.set_content(localize_motion_html(html, project_dir, server.base_url), wait_until="load")
+            if validate_clock and not await page.evaluate("typeof window.seekTo === 'function'"):
                 raise ValueError("Motion HTML has no callable seekTo")
-        for index, timestamp in enumerate(times):
-            await page.evaluate(f"window.seekTo({timestamp})")
-            path = audit_dir / f"frame-{index:02d}-{timestamp:.3f}.png"
-            await page.screenshot(path=str(path))
-            frames.append(path)
-        if validate_clock and times:
-            await page.evaluate(f"window.seekTo({times[0]})")
-            if Path(frames[0]).read_bytes() != await page.screenshot():
-                await browser.close()
-                server.close()
-                raise ValueError("Motion must reproduce the same frame when seeking backwards")
-        await browser.close()
-        server.close()
-    contact = Image.new("RGB", (1080, ceil(len(times) / 3) * 640), "#05060a")
-    draw = ImageDraw.Draw(contact)
-    for index, path in enumerate(frames):
-        image = Image.open(path).convert("RGB").resize((360, 640), Image.Resampling.LANCZOS)
-        x = (index % 3) * 360
-        y = (index // 3) * 640
-        contact.paste(image, (x, y))
-        draw.text((x + 20, y + 18), f"t={times[index]:.3f}s", fill="#d4a853")
-    path = audit_dir / "contact-sheet.png"
-    contact.save(path, "PNG", optimize=True)
-    return path
+            for index, timestamp in enumerate(times):
+                try:
+                    await page.evaluate("time => window.seekTo(time)", timestamp)
+                except Exception as error:
+                    if not validate_clock:
+                        raise
+                    raise MotionFrameError(timestamp, str(error)) from error
+                path = audit_dir / f"frame-{index:02d}-{timestamp:.3f}.png"
+                await page.screenshot(path=str(path))
+                frames.append(path)
+            if validate_clock and times:
+                await page.evaluate("time => window.seekTo(time)", times[0])
+                if frames[0].read_bytes() != await page.screenshot():
+                    raise MotionFrameError(times[0], "Motion must reproduce the same frame when seeking backwards")
+        finally:
+            await browser.close()
+            server.close()
+    return await asyncio.to_thread(build_contact_sheet, frames, audit_dir / "contact-sheet.png")
 
 
 class VisionDirector:

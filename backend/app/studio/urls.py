@@ -7,7 +7,7 @@ import threading
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from functools import partial
 from pathlib import Path
-from urllib.parse import unquote, urlparse
+from urllib.parse import quote, unquote, urlparse
 
 SAMPLE_SITE = Path(__file__).resolve().parents[2] / "assets" / "link2reel" / "sample-site" / "index.html"
 
@@ -65,7 +65,7 @@ def localize_motion_html(html: str, project_dir: Path, base_url: str) -> str:
         if not allow_offline_url(url, root):
             return "about:blank"
         relative = Path(unquote(urlparse(url).path)).resolve().relative_to(root)
-        return f"{base_url}/{relative}"
+        return f"{base_url}/{quote(relative.as_posix())}"
     return re.sub(r"file://[^\"'\s<>]+", replace, html)
 
 

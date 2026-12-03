@@ -1,4 +1,4 @@
-import type { ProjectInput, ProjectSnapshot, StudioProjectSnapshot } from "./types";
+import type { ProjectInput, ProjectSnapshot, ReelDesign, ReelEditorData, ReelExport, ReelNote, ReelStill, StudioProjectSnapshot } from "./types";
 
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
   const response = await fetch(url, init);
@@ -14,6 +14,27 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
   }
   return (await response.json()) as T;
 }
+
+function reelRequest<T>(id: string, path: string, method?: string, data?: unknown) {
+  return request<T>(`/api/studio/projects/${encodeURIComponent(id)}/${path}`, {
+    cache: "no-store",
+    method,
+    ...(data === undefined ? {} : { headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) }),
+  });
+}
+
+export const getReelEditor = (id: string) => reelRequest<ReelEditorData>(id, "edit");
+export const resumeReel = (id: string) => reelRequest<StudioProjectSnapshot>(id, "resume", "POST");
+export const saveReelDesign = (id: string, design: ReelDesign, revision: number) =>
+  reelRequest<ReelEditorData>(id, `edit?revision=${revision}`, "PUT", design);
+export const getReelStills = (id: string, frames: string, font: ReelDesign["font"]) =>
+  reelRequest<ReelStill[]>(id, `stills?frames=${frames}&font=${font}`);
+export const getReelWaveform = (id: string) => reelRequest<number[]>(id, "waveform");
+export const saveReelNote = (id: string, frame: number, text: string) =>
+  reelRequest<ReelNote>(id, "notes", "POST", { frame, text });
+export const startReelExport = (id: string, design: ReelDesign, revision: number) =>
+  reelRequest<ReelExport>(id, `exports?revision=${revision}`, "POST", design);
+export const getReelExport = (id: string, revision: string) => reelRequest<ReelExport>(id, `exports/${revision}`);
 
 export function createSampleProject(): Promise<ProjectSnapshot> {
   return request<ProjectSnapshot>("/api/projects/sample", { method: "POST" });

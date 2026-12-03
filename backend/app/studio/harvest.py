@@ -79,7 +79,7 @@ async def settle_page(page) -> None:
     await page.wait_for_timeout(1800)
 
 
-async def harvest(url: str, project_dir: Path) -> HarvestResult:
+async def harvest(url: str, project_dir: Path, *, record_scroll: bool = True) -> HarvestResult:
     capture_dir = project_dir / "harvest"
     video_dir = project_dir / "video"
     capture_dir.mkdir(parents=True, exist_ok=True)
@@ -89,11 +89,9 @@ async def harvest(url: str, project_dir: Path) -> HarvestResult:
 
     async with async_playwright() as playwright:
         browser = await playwright.chromium.launch()
-        context = await browser.new_context(
-            viewport={"width": 1080, "height": 1920},
-            record_video_dir=str(video_dir),
-            record_video_size={"width": 1080, "height": 1920},
-        )
+        recording = {"record_video_dir": str(video_dir), "record_video_size": {"width": 1080, "height": 1920}}
+        context = await browser.new_context(viewport={"width": 1080, "height": 1920},
+                                            **(recording if record_scroll else {}))
         page = await context.new_page()
         await configure_harvest_page(page)
         await page.goto(url, wait_until="domcontentloaded", timeout=25000)
@@ -130,9 +128,11 @@ async def harvest(url: str, project_dir: Path) -> HarvestResult:
                 except (OSError, ValueError, httpx.HTTPError):
                     continue
         await page.evaluate("window.scrollTo({top: document.body.scrollHeight * 0.45, behavior: 'instant'})")
-        await page.wait_for_timeout(1800)
+        await page.wait_for_timeout(1800 if record_scroll else 350)
         await page.screenshot(path=str(screenshots[1]), full_page=False)
-        await page.evaluate("""() => new Promise(resolve => {
+        video_path = None
+        if record_scroll:
+            await page.evaluate("""() => new Promise(resolve => {
           const start = performance.now();
           const duration = 4000;
           const distance = Math.max(0, document.body.scrollHeight - innerHeight);
@@ -144,15 +144,17 @@ async def harvest(url: str, project_dir: Path) -> HarvestResult:
           }
           requestAnimationFrame(step);
         })""")
-        video_path = Path(await page.video.path())
+            video_path = Path(await page.video.path())
         await context.close()
         await browser.close()
 
     assets = [
         StudioAsset(id="hero", kind="screenshot", label="Hero capture", url=media_url(project_dir, screenshots[0]), mime_type="image/png", local_path=screenshots[0]),
         StudioAsset(id="mid", kind="screenshot", label="Mid-page capture", url=media_url(project_dir, screenshots[1]), mime_type="image/png", local_path=screenshots[1]),
-        StudioAsset(id="scroll", kind="video", label="4-second site scroll", url=media_url(project_dir, video_path), mime_type="video/webm", local_path=video_path),
     ]
+    if video_path:
+        assets.append(StudioAsset(id="scroll", kind="video", label="4-second site scroll", url=media_url(project_dir, video_path),
+                                  mime_type="video/webm", local_path=video_path))
     for index, path in enumerate(image_paths, start=1):
         assets.append(StudioAsset(id=f"site-{index}", kind="image", label=f"Site image {index}", url=media_url(project_dir, path), mime_type="image/jpeg", local_path=path))
     return HarvestResult(

@@ -34,6 +34,10 @@ export function useProjectEvents(id: string) {
         const project = await getProject(id);
         if (!active) return;
         setSnapshot(project);
+        if (project.status === "complete" || project.status === "failed") {
+          setConnection("closed");
+          return;
+        }
       } catch (cause) {
         if (active) setError(cause instanceof Error ? cause.message : "Project could not be loaded.");
         return;
@@ -63,6 +67,7 @@ export function useProjectEvents(id: string) {
                 ? "complete"
                 : current.status,
             error: event.status === "failed" ? event.message : current.error,
+            can_resume: event.payload?.can_resume === true || current.can_resume,
           };
         });
         if (event.agent === "premiere" || event.agent === "pipeline") {

@@ -19,6 +19,7 @@ class SourceCitation(BaseModel):
     url: str
     title: str
     claim: str
+    locator: str | None = None
     content: str = Field(default="", exclude=True)
 
 
@@ -32,7 +33,7 @@ class SourceBundle(BaseModel):
     assets: list[StudioAsset]
     citations: list[SourceCitation] = Field(default_factory=list)
     screenshots: list[Path] = Field(default_factory=list, exclude=True)
-    scroll_video: Path = Field(exclude=True)
+    scroll_video: Path | None = Field(default=None, exclude=True)
     image_paths: list[Path] = Field(default_factory=list, exclude=True)
 
 
@@ -150,6 +151,9 @@ class StudioAudio(BaseModel):
 
 
 class StudioOutput(BaseModel):
+    html_url: str | None = None
+    production_provider: str | None = None
+    production_models: list[str] = Field(default_factory=list)
     narration_voice: str | None = None
     title: str
     trailer_url: str
@@ -170,6 +174,7 @@ class StudioOutput(BaseModel):
 
 class StudioProjectSnapshot(BaseModel):
     id: str
+    can_resume: bool = False
     status: ProjectStatus
     source_url: str
     source_title: str = ""

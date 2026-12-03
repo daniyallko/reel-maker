@@ -1,4 +1,5 @@
 from fastapi import FastAPI
+from fastapi.responses import Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
@@ -16,7 +17,14 @@ app.add_middleware(
 )
 app.include_router(router)
 app.include_router(studio_router)
-app.mount("/media", StaticFiles(directory=settings.data_dir), name="media")
+class ProjectMedia(StaticFiles):
+    async def get_response(self, path, scope):
+        if path.replace("\\", "/").split("/", 1)[0] == ".studio-state":
+            return Response(status_code=404)
+        return await super().get_response(path, scope)
+
+
+app.mount("/media", ProjectMedia(directory=settings.data_dir), name="media")
 
 
 @app.get("/")

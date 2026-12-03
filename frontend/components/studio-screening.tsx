@@ -3,6 +3,7 @@
 import { ArrowClockwise, Check, CircleNotch, XCircle } from "@phosphor-icons/react";
 import { AnimatePresence, motion } from "motion/react";
 import { useState } from "react";
+import { resumeReel } from "@/lib/api";
 import type { StudioProjectSnapshot } from "@/lib/types";
 import type { ConnectionState } from "@/lib/use-project-events";
 import { useMotionPreference as useReducedMotion } from "@/lib/use-motion-preference";
@@ -26,6 +27,8 @@ const AGENTS = [
 export function StudioScreening({ project, connection, onRetry, error }: { project: StudioProjectSnapshot | null; connection: ConnectionState; onRetry: () => void; error?: string }) {
   const [species, setSpecies] = useState<SpeciesKey>("moth");
   const [settings, setSettings] = useState<GlyphSettings>(DEFAULT_SETTINGS);
+  const [resuming, setResuming] = useState(false);
+  const [resumeError, setResumeError] = useState("");
   const reduceMotion = Boolean(useReducedMotion());
   const events = project?.events ?? [];
   const latest = events.at(-1);
@@ -36,6 +39,23 @@ export function StudioScreening({ project, connection, onRetry, error }: { proje
   const sourceTitle = project?.source_title || project?.source_url || "Preparing your source";
   const isWebSource = Boolean(project?.source_url.startsWith("http://") || project?.source_url.startsWith("https://"));
   const connectionLabel = project?.status === "failed" ? "Production stopped" : connection === "live" ? "Live production" : connection === "stale" ? "Reconnecting to live updates" : connection === "closed" ? "Production review closed" : "Connecting to the studio";
+
+  async function retry() {
+    if (!project?.can_resume) {
+      onRetry();
+      return;
+    }
+    setResuming(true);
+    setResumeError("");
+    try {
+      await resumeReel(project.id);
+      onRetry();
+    } catch (cause) {
+      setResumeError((cause as Error).message);
+    } finally {
+      setResuming(false);
+    }
+  }
 
   return (
     <div className="glyph-page">
@@ -60,7 +80,9 @@ export function StudioScreening({ project, connection, onRetry, error }: { proje
               <XCircle size={30} className="mx-auto mb-4 text-white" aria-hidden="true" />
               <h2 className="text-2xl">The reel jammed.</h2>
               <p className="mt-3 text-sm leading-6 text-white/55">{project?.error || error}</p>
-              <Button className="mt-5" onClick={onRetry}><ArrowClockwise size={17} aria-hidden="true" /> Reconnect</Button>
+              <Button className="mt-5" disabled={resuming} onClick={retry}><ArrowClockwise size={17} aria-hidden="true" />
+                {resuming ? "Resuming…" : project?.can_resume ? "Resume generation" : "Reconnect"}</Button>
+              {resumeError && <p className="mt-3 text-sm">{resumeError}</p>}
             </section>
           ) : null}
           <div className="grid items-start gap-6 lg:grid-cols-12">

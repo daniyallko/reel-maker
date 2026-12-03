@@ -46,22 +46,38 @@ Provider failures have deterministic visual, audio, script, and motion fallbacks
 3. **Assets:** The scene builder creates one matching primary asset per scene plus a separate cover. It routes screenshots, source images, generated art, kinetic typography, diagrams, and data scenes without reusing unrelated sample imagery.
 4. **Narration and timing:** TTS produces measured scene segments. The timeline retimes scenes around complete narration, pads and concatenates segment audio, and selects music from the requested style. Estimated word captions remain inside their measured scene audio; they are not exact TTS timestamps.
 5. **Motion and creative QA:** Deterministic single-file HTML exposes `window.seekTo(t)`. Review frames include the hook pair, every scene midpoint, and the final frame, capped at 12. One audit/revision cycle scores typography/contrast, safe-zone compliance, editorial craft, visual momentum, narrative alignment, and asset relevance.
-6. **Render:** Playwright captures 30fps frames at 1080×1920. FFmpeg mixes ASS captions, aligned narration, style music, retimed scene SFX, and sidechain ducking with two encoder threads. Strict creative review requires all six scores at least 8; draft and unreviewed states remain labeled separately from technical media QA.
+6. **Browser reel and export:** The dashboard loads the motion HTML, aligned narration, music, and time-coded captions. You can step through frames, change typography and the soundtrack, and save suggestions on individual frames. **Open HTML in new tab** opens the saved design in a standalone player. **Download video** queues a 1080×1920, 30fps MP4 and reuses a finished export with the same design.
+
+## HTML reel editor
+
+The filmstrip shows frames from the motion composition and a narration waveform. Drag the playhead or step one frame at a time. Select a clip to trim, split, move, or delete it. Caption corrections, soundtrack settings, and clip order are saved with the reel. Undo and redo are available within the open editing session.
+
+Automatic scores vary by reel and respond to its scene timing. Use **Try another score**, then play the reel to audition it. The dashboard, standalone player, and MP4 use the same audio mix. **Download video** renders the saved revision on demand.
+
+AMD TokenLab and Kimi can return vector layers in the storyboard for local animation. The studio requests custom motion code for other shots and reviews frames around cuts. Failed jobs in these modes expose **Resume generation** and reuse cached model and speech results when their inputs match.
 
 ## Studio API
+
+### AMD TokenLab
+
+Add `AMD_TOKENLAB_API_KEY` to `backend/.env` and restart the backend. New studio reels use AMD TokenLab at `https://api.tokenlab.amd.com/v1` for the storyboard, Canvas motion, and visual review. The job stays on AMD through any revision. Piper narrates locally and Chromium and FFmpeg render the MP4. Install the backend's `kimi-local-voice` extra and download the local voice using the command below.
+
+The default text model is `DeepSeek-V4.1-Flash` and the default vision model is `Gemma-4-31B-IT`. Use `AMD_TOKENLAB_TEXT_MODEL` and `AMD_TOKENLAB_VISION_MODEL` to select models listed for your TokenLab account. See the [implementation plan](docs/amd-tokenlab-plan.md) and the [AMD TokenLab portal](https://notebooks.amd.com/tokenlab).
 
 ### Kimi-only text reels
 
 Set `STUDIO_KIMI_ONLY=true` and `MOONSHOT_API_KEY` in the backend environment. Install the backend's `kimi-local-voice` extra, then run `python -m piper.download_voices --data-dir data/localvoices en_US-lessac-high` from the backend directory. With a custom data directory, put the model in its `localvoices` subdirectory. Restart the backend and submit a text brief in the composer.
 
-In this mode Kimi writes the shot plan, generates deterministic Canvas animation and reviews the graphics. Piper records narration locally. Chromium and FFmpeg render the film. A failed model call ends the job or triggers a Kimi-only revision. The project directory holds the storyboard, motion source and visual review. Strict review also requires the final encoded contact sheet to pass.
+In this mode Kimi writes the shot plan, generates deterministic Canvas animation and reviews the graphics before the browser reel opens. Piper records narration locally. Chromium and FFmpeg encode the MP4 when requested, followed by technical media checks.
 
 - `POST /api/studio/projects/inputs` — multipart `source`, `style`, `voice`, `quality_mode`, and optional `files`
 - `POST /api/studio/projects` — legacy JSON `{url, style, voice, quality_mode}`
 - `POST /api/studio/projects/sample` — instant offline demo
 - `GET /api/studio/projects/{id}` — project and output snapshot
 - `GET /api/studio/projects/{id}/events` — buffered SSE with replay and `Last-Event-ID`
-- `GET /api/studio/projects/{id}/download` — MP4, PNG, script, and source ZIP
+- `GET /api/studio/projects/{id}/edit` — saved design, captions, and frame suggestions
+- `POST /api/studio/projects/{id}/exports` — request an MP4 for the chosen font and soundtrack
+- `GET /api/studio/projects/{id}/download` — ZIP for legacy pre-rendered projects
 - `/media/{id}/...` — captures, generated art, audio, audit contact sheet, and final video
 
 Legacy CUTLINE routes under `/api/projects` remain available for backward compatibility. LINK2REEL uses only `/api/studio`.

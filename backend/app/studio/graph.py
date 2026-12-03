@@ -9,7 +9,8 @@ from app.studio.audio import NarrationOverrun
 from app.studio.harvest import harvest
 from app.studio.motion import fallback_motion_html, generate_motion_html, select_brand_accent
 from app.studio.research import fallback_research_plan, fallback_research_report, research_queries
-from app.studio.renderer import MotionRenderer, render_directed_preview, verify_studio_video
+from app.studio.html_reel import prepare_reel
+from app.studio.renderer import MotionRenderer
 from app.studio.schemas import HarvestResult, ResearchReport, SourceCitation, Storyboard, StudioAsset, StudioAudio, StudioOutput
 from app.studio.timeline import align_audio_timeline
 from app.studio.vision import MAX_REVISIONS, capture_keyframes, director_review_times, require_passing_audit, require_unaudited_allowed, review_label_for, should_use_unaudited_fallback
@@ -249,48 +250,15 @@ def build_studio_graph(provider, renderer: MotionRenderer, vision_director=None,
         await events.emit("vision_director", "complete", message, 84, assets=[asset], payload={"critique_scores": scores, "review_label": review_label})
         return {"html": html, "assets": state["assets"] + [asset], "critique_scores": scores, "review_label": review_label}
 
-    async def render(state: StudioState) -> dict[str, Any]:
-        events = state["events"]
-        if state["storyboard"].directed_motion:
-            directory = state["project_dir"]
-            (directory / "storyboard.json").write_text(state["storyboard"].model_dump_json(indent=2), encoding="utf-8")
-            (directory / "motion.txt").write_text(state["html"], encoding="utf-8")
-            preview = await render_directed_preview(state["html"], state["storyboard"], state["audio"], directory)
-            asset = StudioAsset(id="motion-preview", kind="video", label="Motion preview", mime_type="video/mp4",
-                                url=f"/media/{directory.name}/output/{preview.name}", local_path=preview)
-            await events.emit("renderer", "running", "Motion preview ready.", 88, assets=[asset])
-        await events.emit("renderer", "running", "Capturing 30fps motion frames and mixing audio…", 90)
-        output = await renderer.render(state["html"], state["storyboard"], state["visuals"], state["audio"], state["project_dir"], source_url=state["source_url"], critique_scores=state.get("critique_scores", {}), quality_mode=state.get("quality_mode", "strict"), review_label=state.get("review_label"))
-        await events.emit("renderer", "complete", "Final motion reel exported.", 96)
+    async def publish(state: StudioState) -> dict[str, Any]:
+        await state["events"].emit("renderer", "running", "Assembling the browser reel.", 93)
+        output = prepare_reel(
+            state["html"], state["storyboard"], state["visuals"], state["audio"], state["project_dir"],
+            state.get("quality_mode", "strict"), source_url=state["source_url"],
+            critique_scores=state.get("critique_scores", {}), review_label=state.get("review_label"),
+        )
+        await state["events"].emit("renderer", "complete", "Browser reel ready to play.", 100)
         return {"output": output}
-
-    async def qa(state: StudioState) -> dict[str, Any]:
-        events = state["events"]
-        await events.emit("qa_critic", "running", "Checking duration, frames, and audio…", 98)
-        result = await asyncio.to_thread(verify_studio_video, state["project_dir"] / "output" / "trailer.mp4")
-        if not result.valid:
-            raise RuntimeError("; ".join(result.errors))
-        if state["storyboard"].directed_motion:
-            mode = state.get("quality_mode", "strict")
-            audit = None
-            if vision_director is not None:
-                audit = await vision_director.safe_audit(state["project_dir"] / "audit" / "contact-sheet.png", state["storyboard"].model_dump_json())
-            if mode == "strict":
-                if audit is None:
-                    require_unaudited_allowed(mode)
-                require_passing_audit(audit, mode)
-            output = state["output"].model_copy(update={
-                "critique_scores": {s.criterion: s.score for s in audit.scores} if audit else {},
-                "review_label": review_label_for(audit, mode),
-            })
-            path = state["project_dir"] / "output" / "studio-output.json"
-            pending = path.with_suffix(".tmp")
-            pending.write_text(output.model_dump_json(indent=2), encoding="utf-8")
-            pending.replace(path)
-            await events.emit("qa_critic", "complete", "Final export checked.", 100)
-            return {"output": output}
-        await events.emit("qa_critic", "complete", "Projection approved.", 100)
-        return {}
 
     graph = StateGraph(StudioState)
     graph.add_node("research", research)
@@ -300,8 +268,7 @@ def build_studio_graph(provider, renderer: MotionRenderer, vision_director=None,
     graph.add_node("timing", timing)
     graph.add_node("motion", motion)
     graph.add_node("vision", vision)
-    graph.add_node("render", render)
-    graph.add_node("qa", qa)
+    graph.add_node("publish", publish)
     graph.add_edge(START, "research")
     graph.add_edge("research", "write")
     graph.add_edge("write", "visuals")
@@ -310,7 +277,6 @@ def build_studio_graph(provider, renderer: MotionRenderer, vision_director=None,
     graph.add_edge("audio", "timing")
     graph.add_edge("timing", "motion")
     graph.add_edge("motion", "vision")
-    graph.add_edge("vision", "render")
-    graph.add_edge("render", "qa")
-    graph.add_edge("qa", END)
+    graph.add_edge("vision", "publish")
+    graph.add_edge("publish", END)
     return graph.compile()

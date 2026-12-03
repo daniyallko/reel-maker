@@ -121,12 +121,14 @@ export interface StoryScene {
 }
 
 export interface SourceCitation {
+  locator?: string | null;
   url: string;
   title: string;
   claim: string;
 }
 
 export interface StudioOutput {
+  html_url?: string | null;
   title: string;
   trailer_url: string;
   thumbnail_url: string;
@@ -142,11 +144,53 @@ export interface StudioOutput {
   quality_mode?: "strict" | "draft";
   review_label?: string | null;
   narration_voice?: string | null;
+  production_provider?: string | null;
+  production_models?: string[];
   critique_scores?: Record<string, number>;
+}
+
+export type ReelClip = { id: string; scene_id: string; start: number; end: number };
+export type ReelStill = { frame: number; url: string };
+export type ReelDesign = {
+  font: "original" | "sans" | "serif" | "mono";
+  music: "original" | "launch" | "tech_launch" | "deep_dive" | "roast" | "none";
+  variation: number;
+  music_gain: number;
+  voice_gain: number;
+  fade_frames: number;
+  clips: ReelClip[] | null;
+  caption_text: Record<number, string>;
+  caption_timing: Record<number, [number, number]>;
+};
+
+export interface ReelNote {
+  id: string;
+  frame: number;
+  text: string;
+}
+
+export interface ReelEditorData {
+  design: ReelDesign;
+  revision: number;
+  notes: ReelNote[];
+  captions: { id: number; start: number; end: number; text: string; estimated: boolean; source_offset: number }[];
+  clips: (ReelClip & { offset: number })[];
+  source_clips: ReelClip[];
+  total_frames: number;
+  audio_url: string;
+  stills: ReelStill[];
+}
+
+export interface ReelExport {
+  revision: string;
+  status: "rendering" | "complete" | "failed";
+  url?: string;
+  error?: string;
 }
 
 export interface StudioProjectSnapshot {
   id: string;
+  can_resume?: boolean;
   status: ProjectStatus;
   source_url: string;
   source_title?: string;

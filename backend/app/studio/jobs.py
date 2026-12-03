@@ -1,5 +1,7 @@
 import asyncio
+import json
 import logging
+import re
 import shutil
 import time
 import uuid
@@ -11,6 +13,8 @@ from app.config import Settings
 from app.events import EventBus
 from app.schemas import ProjectStatus
 from app.studio.graph import build_studio_graph
+from app.studio.html_reel import has_motion
+from app.studio.reel_timeline import _atomic_file
 from app.studio.providers import GeminiStudioProvider, MockStudioProvider
 from app.studio.renderer import SAMPLE_OUTPUT, MotionRenderer
 from app.studio.schemas import SourceBundle, SourceCitation, StudioAsset, StudioOutput, StudioProjectSnapshot
@@ -53,10 +57,12 @@ class StudioJob:
     output: StudioOutput | None = None
     error: str | None = None
     task: asyncio.Task | None = None
+    resumable: bool = False
 
     def snapshot(self) -> StudioProjectSnapshot:
         return StudioProjectSnapshot(
             id=self.id,
+            can_resume=self.resumable and self.status == ProjectStatus.FAILED,
             status=self.status,
             source_url=self.source_url,
             source_title=self.source_title or self.source_url,
@@ -81,16 +87,72 @@ class StudioJobManager:
         return uuid.uuid4().hex[:12]
 
     def get(self, project_id: str) -> StudioJob:
+        if not re.fullmatch(r"[a-zA-Z0-9_-]+", project_id):
+            raise LookupError("Project not found")
         if project_id not in self.jobs:
             self._restore(project_id)
         return self.jobs[project_id]
+
+    def _request_path(self, project_id: str) -> Path:
+        return self.settings.data_dir / ".studio-state" / f"{project_id}.json"
+
+    def _save_request(self, job: StudioJob) -> None:
+        if not job.resumable:
+            return
+        bundle = job.source_bundle
+        request = {"source_url": job.source_url, "source_title": job.source_title, "style": job.style,
+                   "voice": job.voice, "quality_mode": job.quality_mode, "created_at": job.created_at,
+                   "error": job.error}
+        if bundle:
+            request["bundle"] = {
+                **bundle.model_dump(mode="json"),
+                "assets": [{**asset.model_dump(), "local_path": str(asset.local_path.relative_to(job.directory))}
+                           for asset in bundle.assets],
+                "image_paths": [str(path.relative_to(job.directory)) for path in bundle.image_paths],
+                "citations": [{**source.model_dump(), "content": source.content} for source in bundle.citations],
+            }
+        _atomic_file(self._request_path(job.id), lambda path: path.write_text(json.dumps(request), encoding="utf-8"))
+
+    def _restore_pending(self, project_id: str, directory: Path) -> StudioJob:
+        request_path = self._request_path(project_id)
+        if not request_path.is_file():
+            raise LookupError("Project not found")
+        request = json.loads(request_path.read_text(encoding="utf-8"))
+        bundle = request.pop("bundle", None)
+        if bundle is not None:
+            bundle["image_paths"] = [directory / path for path in bundle["image_paths"]]
+            for asset in bundle["assets"]:
+                asset["local_path"] = directory / asset["local_path"]
+            bundle = SourceBundle.model_validate(bundle)
+        reason = request.pop("error") or "Generation was interrupted. Resume to reuse completed work."
+        return StudioJob(id=project_id, directory=directory, events=EventBus(project_id), status=ProjectStatus.FAILED,
+                         source_bundle=bundle, assets=bundle.assets.copy() if bundle else [], error=reason,
+                         resumable=True, **request)
+
+    def resume(self, project_id: str) -> StudioProjectSnapshot:
+        job = self.get(project_id)
+        if not job.resumable or job.status != ProjectStatus.FAILED:
+            raise ValueError("This project cannot be resumed.")
+        job.error = None
+        job.events = EventBus(project_id)
+        self._start(job, False)
+        return job.snapshot()
+
+    def _start(self, job: StudioJob, sample: bool):
+        self._save_request(job)
+        job.status = ProjectStatus.QUEUED
+        self.jobs[job.id] = job
+        job.task = asyncio.create_task(self._run(job, sample), name=f"link2reel-{job.id}")
 
     def _restore(self, project_id: str) -> None:
         directory = self.settings.data_dir / project_id
         output_path = directory / "output" / "studio-output.json"
         if not output_path.exists():
-            raise LookupError("Project not found")
+            self.jobs[project_id] = self._restore_pending(project_id, directory)
+            return
         output = StudioOutput.model_validate_json(output_path.read_text())
+        if not output.html_url and has_motion(directory):
+            output = output.model_copy(update={"html_url": f"/project/{project_id}/play"})
         source_url = output.source_url or (output.sources[0].url if output.sources else "")
         job = StudioJob(
             id=project_id,
@@ -120,10 +182,10 @@ class StudioJobManager:
             source_title="Mohd Daniyal — Production AI in Motion" if sample else source_url,
             quality_mode=quality_mode,
             events=EventBus(project_id),
+            resumable=not sample and bool(self.settings.amd_tokenlab_api_key or self.settings.kimi_only),
         )
-        self.jobs[project_id] = job
         logging.getLogger(__name__).info("Creating LINK2REEL project %s for %s", project_id, source_url)
-        job.task = asyncio.create_task(self._run(job, sample), name=f"link2reel-{project_id}")
+        self._start(job, sample)
         return job.snapshot()
 
     async def create_input(self, source: str, style: str, voice: str, files: list[tuple[str, str, bytes]], quality_mode: str = "strict") -> StudioProjectSnapshot:
@@ -161,6 +223,12 @@ class StudioJobManager:
                 "image_paths": image_paths,
                 "citations": citations,
             })
+        if self.settings.amd_tokenlab_api_key or self.settings.kimi_only:
+            bundle.citations = [
+                citation.model_copy(update={"content": uploaded_text if citation.url == "inline://uploads"
+                                             else (source or uploaded_text) if citation.url == "inline://text" else ""})
+                for citation in bundle.citations
+            ]
         job = StudioJob(
             id=project_id,
             source_url=bundle.source_url,
@@ -171,25 +239,46 @@ class StudioJobManager:
             voice=voice,
             directory=directory,
             events=EventBus(project_id),
+            resumable=bool(self.settings.amd_tokenlab_api_key or self.settings.kimi_only),
         )
-        self.jobs[project_id] = job
         logging.getLogger(__name__).info("Creating LINK2REEL project %s for %s", project_id, bundle.source_url)
-        job.task = asyncio.create_task(self._run(job, False), name=f"link2reel-{project_id}")
+        self._start(job, False)
         return job.snapshot()
 
     async def _run(self, job: StudioJob, sample: bool) -> None:
         job.status = ProjectStatus.RUNNING
+        started = time.monotonic()
         try:
             if sample and (SAMPLE_OUTPUT / "sample.json").exists():
                 output = await self._replay_sample(job)
-            elif self.settings.kimi_only and not sample:
+            elif (self.settings.amd_tokenlab_api_key or self.settings.kimi_only) and not sample:
                 from app.studio.kimi_only import make_film
                 bundle = job.source_bundle
-                if not bundle or not bundle.dom_copy or bundle.kind != "text":
+                if not self.settings.amd_tokenlab_api_key and (not bundle or not bundle.dom_copy or bundle.kind != "text"):
                     raise ValueError("Kimi-only mode currently accepts a text brief.")
+                brief = bundle.dom_copy if bundle else ""
+                citations = list(bundle.citations) if bundle else []
+                images = list(bundle.image_paths) if bundle else []
+                if bundle:
+                    job.assets = bundle.assets.copy()
+                if job.source_url.startswith(("https://", "http://")):
+                    from app.studio.harvest import harvest
+                    await job.events.emit("harvester", "running", "Capturing source text and design references.", 10)
+                    captured = await harvest(job.source_url, job.directory, record_scroll=False)
+                    brief = "\n\n".join(filter(None, [brief[:8000], f"{captured.title}\n{captured.dom_copy[:9500]}"]))
+                    citations.append(SourceCitation(
+                        url=captured.source_url, title=captured.title or captured.source_url,
+                        claim=captured.dom_copy[:280] or "Website design reference",
+                        content=captured.dom_copy,
+                    ))
+                    images.extend(captured.screenshots)
+                    job.assets.extend(captured.assets)
                 async def progress(stage, message, value):
                     await job.events.emit(stage, "running", message, value)
-                output = await make_film(self.settings, job.directory, bundle.dom_copy, progress, job.style, bundle.citations, job.quality_mode, job.voice)
+                output = await make_film(
+                    self.settings, job.directory, brief, progress, job.style, citations,
+                    job.quality_mode, job.voice, reference_images=images, source_url=job.source_url,
+                )
             else:
                 provider = MockStudioProvider() if sample else GeminiStudioProvider(self.settings.gemini_api_key or "", settings=self.settings)
                 graph = build_studio_graph(
@@ -212,13 +301,30 @@ class StudioJobManager:
                 output = result["output"]
             job.output = output
             job.status = ProjectStatus.COMPLETE
+            if job.resumable:
+                self._request_path(job.id).unlink(missing_ok=True)
             await job.events.emit("premiere", "complete", "Your motion reel is ready.", 100, payload={"output": output.model_dump()})
         except Exception as error:
             message = str(error) or type(error).__name__
             job.status = ProjectStatus.FAILED
             job.error = message
-            await job.events.emit("pipeline", "failed", message, 100)
+            try:
+                self._save_request(job)
+            except OSError:
+                logging.getLogger(__name__).warning("Could not checkpoint project %s", job.id)
+            await job.events.emit("pipeline", "failed", message, 100, can_resume=job.resumable)
         finally:
+            events = job.events.events
+            if events:
+                origin = events[0].timestamp
+                try:
+                    (job.directory / "generation-timing.json").write_text(json.dumps({
+                        "status": job.status.value, "total_seconds": round(time.monotonic() - started, 3),
+                        "events": [{"stage": event.agent, "elapsed_seconds": round(event.timestamp - origin, 3)}
+                                   for event in events],
+                    }, indent=2), encoding="utf-8")
+                except OSError:
+                    logging.getLogger(__name__).warning("Could not save timings for project %s", job.id)
             await job.events.close()
 
     async def _replay_sample(self, job: StudioJob) -> StudioOutput:
@@ -275,6 +381,8 @@ class StudioJobManager:
         job = self.get(project_id)
         if job.status != ProjectStatus.COMPLETE or not job.output:
             raise LookupError("Press kit is not ready")
+        if not (job.directory / "output" / "trailer.mp4").is_file():
+            raise LookupError("Use Download video to export the HTML reel.")
         path = job.directory / "output" / "link2reel-press-kit.zip"
         thumbnail_relative = job.output.thumbnail_url.removeprefix(f"/media/{job.id}/")
         thumbnail_path = job.directory / thumbnail_relative

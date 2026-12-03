@@ -1,0 +1,122 @@
+"""Render model-authored vector scenes without a second model call per shot."""
+from typing import Literal
+
+from pydantic import BaseModel, Field
+
+from app.studio.cinematic import inline_script_json
+
+
+class VectorLayer(BaseModel):
+    shape: Literal["circle", "rect", "line", "ring", "text", "polygon"]
+    x: float = Field(ge=0.06, le=0.94)
+    y: float = Field(ge=0.07, le=0.91)
+    width: float = Field(default=0.15, gt=0, le=1)
+    height: float = Field(default=0.15, ge=0, le=1)
+    color: Literal["ink", "accent", "muted", "surface"] = "accent"
+    motion: Literal["still", "move", "reveal", "grow", "rotate", "pulse"] = "still"
+    dx: float = Field(default=0, ge=-0.8, le=0.8)
+    dy: float = Field(default=0, ge=-0.8, le=0.8)
+    angle: float = Field(default=0, ge=-360, le=360)
+    delay: float = Field(default=0, ge=0, le=0.80)
+    label: str = Field(default="", max_length=36)
+    points: list[tuple[float, float]] = Field(default_factory=list, max_length=12)
+
+
+class MotionRecipe(BaseModel):
+    layers: list[VectorLayer] = Field(min_length=3, max_length=16)
+
+
+def match_cut_offsets(previous: MotionRecipe | None, current: MotionRecipe) -> dict[int, tuple[float, float]]:
+    if not previous:
+        return {}
+    subjects = {(layer.shape, layer.label.casefold()): layer for layer in previous.layers
+                if layer.label and layer.shape in {"circle", "ring", "polygon"}}
+    offsets = {}
+    for index, layer in enumerate(current.layers):
+        before = subjects.get((layer.shape, layer.label.casefold()))
+        if not before:
+            continue
+        prior_x = before.x + (before.dx if before.motion == "move" else 0)
+        prior_y = before.y + (before.dy if before.motion == "move" else 0)
+        dx, dy = prior_x - layer.x, prior_y - layer.y
+        # Preserve intentionally different framing and bridge close positions for the same subject.
+        if 0 < dx * dx + dy * dy <= 0.25 ** 2:
+            for sibling, item in enumerate(current.layers):
+                if item.x == layer.x and item.y == layer.y:
+                    offsets[sibling] = dx, dy
+    return offsets
+
+
+def recipe_body(recipe: MotionRecipe, previous: MotionRecipe | None = None) -> str:
+    offsets = match_cut_offsets(previous, recipe)
+    layers = inline_script_json([{**layer.model_dump(), "entry": offsets.get(index, (0, 0))}
+                                for index, layer in enumerate(recipe.layers)])
+    return f"""
+const layers = {layers};
+const u = clamp(localT / duration, 0, 1);
+const area = {{ left: 84, top: 375, width: 912, height: 1045 }};
+for (const layer of layers) {{
+  const progress = clamp((u - layer.delay) / Math.max(0.15, 0.76 - layer.delay), 0, 1);
+  const eased = easeInOutCubic(progress);
+  const width = area.width * layer.width;
+  const height = area.height * layer.height;
+  const match = 1 - easeInOutCubic(clamp(u / 0.15, 0, 1));
+  const x = area.left + area.width * (layer.x + layer.entry[0] * match + (layer.motion === 'move' ? layer.dx * eased : 0));
+  const y = area.top + area.height * (layer.y + layer.entry[1] * match + (layer.motion === 'move' ? layer.dy * eased : 0));
+  const grow = layer.motion === 'grow' ? 0.24 + 0.76 * easeOutCubic(progress) : 1;
+  const pulse = layer.motion === 'pulse' ? 1 + 0.07 * Math.sin(progress * Math.PI * 4) : 1;
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.rotate(layer.angle * Math.PI / 180 * (layer.motion === 'rotate' ? eased : 1));
+  ctx.scale(grow * pulse, grow * pulse);
+  ctx.globalAlpha = layer.motion === 'reveal' ? 0.46 + 0.54 * easeOutCubic(progress) : 1;
+  if (layer.shape === 'rect' && layer.color === 'surface' && !layer.label && layer.width > 0.75) ctx.globalAlpha *= 0.45;
+  ctx.fillStyle = P[layer.color];
+  ctx.strokeStyle = P[layer.color];
+  ctx.lineWidth = Math.max(5, Math.min(13, height / 4));
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  ctx.beginPath();
+  if (layer.shape === 'line') {{
+    ctx.moveTo(-width/2, 0); ctx.lineTo(width/2, 0); ctx.stroke();
+  }} else if (layer.shape === 'circle' || layer.shape === 'ring') {{
+    ctx.ellipse(0, 0, width/2, height/2, 0, 0, Math.PI * 2);
+    if (layer.shape === 'ring') ctx.stroke();
+    else ctx.fill();
+  }} else if (layer.shape === 'polygon') {{
+    const points = layer.points.length >= 3 ? layer.points : [[-1, 0.2], [-0.5, 1], [0.6, 1], [1, 0.2], [0.55, -0.65], [-0.6, -0.65]];
+    for (const [i, point] of points.entries()) {{
+      const px = clamp(point[0], -1, 1) * width/2;
+      const py = clamp(point[1], -1, 1) * height/2;
+      if (i) ctx.lineTo(px, py);
+      else ctx.moveTo(px, py);
+    }}
+    ctx.closePath();
+    ctx.fill();
+  }} else if (layer.shape === 'rect') {{
+    roundRectPath(ctx, -width/2, -height/2, width, height, Math.min(24, width/4, height/4));
+    ctx.fill();
+  }}
+  if (layer.label && (layer.shape === 'text' || width >= 92 || /[0-9]/.test(layer.label))) {{
+    ctx.font = '650 34px system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    if (layer.shape !== 'text') ctx.fillStyle = layer.color === 'ink' || layer.color === 'accent' ? P.bg : P.ink;
+    ctx.fillText(layer.label, 0, 0, Math.max(90, width));
+  }}
+  ctx.restore();
+}}
+"""
+
+
+RECIPE_PROMPT = (
+    "For shots you can draw with vectors, add motion_recipe with a layers array of 3–16 purposeful layers. "
+    "Draw the recurring subject using several layers and consistent proportions. Layers are drawn back to front. "
+    "Each layer has shape circle, ring, rect, line, polygon, or text; normalized center x and y (0.1–0.9); "
+    "width and height fractions; color ink, accent, muted, or surface; motion still, move, reveal, grow, "
+    "rotate, or pulse; dx and dy displacements for move; angle in degrees for line slope or rotation; "
+    "and optional delay (0–0.8) and label. Polygon points are pairs relative to its center from -1 to 1. "
+    "Keep circles at about 0.87 times their width fraction for height. Match action and reaction with delays. "
+    "Use a few readable labels and animate the visible subject, with at least one move, grow or rotate. "
+    "Omit motion_recipe when the shot genuinely needs custom illustration. "
+)
