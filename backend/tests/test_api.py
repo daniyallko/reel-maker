@@ -17,6 +17,7 @@ def test_same_named_uploads_get_unique_storage_paths(monkeypatch):
     monkeypatch.setattr(manager, "create", fake_create)
     monkeypatch.setattr(settings, "gemini_api_key", "test-key")
     monkeypatch.setattr(settings, "mock_mode", False)
+    monkeypatch.setattr(settings, "studio_ai_provider", "gemini")
     files = [("files", ("IMG_0001.jpg", f"image-{index}".encode(), "image/jpeg")) for index in range(10)]
     response = TestClient(app).post("/api/projects", files=files, data={"cast": "Maya", "genre": "comedy", "notes": ""})
     assert response.status_code == 202, response.text
@@ -33,6 +34,7 @@ def test_safari_voice_note_keeps_mp4_mime(monkeypatch):
     monkeypatch.setattr(manager, "create", fake_create)
     monkeypatch.setattr(settings, "gemini_api_key", "test-key")
     monkeypatch.setattr(settings, "mock_mode", False)
+    monkeypatch.setattr(settings, "studio_ai_provider", "gemini")
     files = [("files", (f"photo-{index}.jpg", b"image", "image/jpeg")) for index in range(10)]
     files.append(("voice_note", ("note.m4a", b"audio", "audio/mp4")))
     response = TestClient(app).post("/api/projects", files=files, data={"cast": "Maya", "genre": "comedy", "notes": ""})
@@ -43,6 +45,7 @@ def test_safari_voice_note_keeps_mp4_mime(monkeypatch):
 def test_real_upload_requires_key(monkeypatch):
     monkeypatch.setattr(settings, "gemini_api_key", None)
     monkeypatch.setattr(settings, "mock_mode", False)
+    monkeypatch.setattr(settings, "studio_ai_provider", "gemini")
     response = TestClient(app).post(
         "/api/projects",
         files=[("files", ("photo.jpg", b"image", "image/jpeg"))],

@@ -7,20 +7,22 @@ vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn() }) }));
 vi.mock("@/lib/api", () => ({
   createStudioInput: vi.fn().mockResolvedValue({ id: "acme123" }),
   createStudioSample: vi.fn().mockResolvedValue({ id: "sample123" }),
+  getStudioCapabilities: vi.fn().mockResolvedValue({ provider: "antigravity", public_search: true, attachments: true }),
 }));
 
 describe("GlyphHome universal composer", () => {
   beforeEach(() => vi.clearAllMocks());
 
-  it("presents a cinematic source composer without URL shortcuts", () => {
+  it("presents a cinematic source composer without URL shortcuts", async () => {
     const { container } = render(<GlyphHome />);
+    await screen.findByText("AI provider · Antigravity CLI");
     expect(screen.getByRole("heading", { name: "Your story. Cut like a film." })).toBeInTheDocument();
     expect(screen.getByLabelText("Story, link, or description")).toBeInTheDocument();
     expect(screen.queryByText("Source URL")).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "AI startup" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "GitHub repo" })).not.toBeInTheDocument();
     expect(container.querySelector(".composer-input svg")).toBeNull();
-    expect(screen.getByText("Uploads are sent to your configured AI providers for analysis.")).toBeInTheDocument();
+    expect(screen.getByText(/plans public searches from your description/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Create my film" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Watch portfolio demo" })).toBeInTheDocument();
   });
@@ -32,26 +34,30 @@ describe("GlyphHome universal composer", () => {
     fireEvent.change(screen.getByLabelText("Narration voice"), { target: { value: "Aoede" } });
     const file = new File(["Ocean evidence"], "ocean.txt", { type: "text/plain" });
     fireEvent.change(screen.getByLabelText("Add source files"), { target: { files: [file] } });
+    fireEvent.click(screen.getByRole("checkbox", { name: "Search public sources" }));
     fireEvent.click(screen.getByRole("button", { name: "Create my film" }));
     await waitFor(() => expect(createStudioInput).toHaveBeenCalledWith({
       source: "A documentary about ocean repair",
       style: "tech_launch",
       voice: "Aoede",
       qualityMode: "strict",
+      searchPublic: false,
       files: [file],
     }));
   });
 
-  it("removes an uploaded source before submission", () => {
+  it("removes an uploaded source before submission", async () => {
     render(<GlyphHome />);
+    await screen.findByText("AI provider · Antigravity CLI");
     const file = new File(["Evidence"], "notes.txt", { type: "text/plain" });
     fireEvent.change(screen.getByLabelText("Add source files"), { target: { files: [file] } });
     fireEvent.click(screen.getByRole("button", { name: "Remove notes.txt" }));
     expect(screen.queryByText("notes.txt")).not.toBeInTheDocument();
   });
 
-  it("loads the instant portfolio demo", () => {
+  it("loads the instant portfolio demo", async () => {
     render(<GlyphHome />);
+    await screen.findByText("AI provider · Antigravity CLI");
     fireEvent.click(screen.getByRole("button", { name: "Watch portfolio demo" }));
     expect(createStudioSample).toHaveBeenCalledOnce();
   });

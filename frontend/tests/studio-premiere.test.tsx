@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { StudioPremiere } from "@/components/studio-premiere";
 import { mock_storyboard } from "./studio-fixtures";
@@ -36,5 +36,20 @@ describe("StudioPremiere review labels", () => {
     render(<StudioPremiere output={{ ...output, sources: [{ url: "inline://text", title: "Written source", claim: "User supplied text" }] }} sourceUrl="inline://text" />);
     expect(screen.getByText("Written source")).toBeInTheDocument();
     expect(screen.queryByRole("link", { name: "Written source" })).not.toBeInTheDocument();
+  });
+
+  it("lets the viewer read the enhanced brief and open a research citation", () => {
+    render(<StudioPremiere output={{
+      ...output,
+      enhanced_brief: "Open with a close look at the chainring.",
+      sources: [{ url: "https://example.org/drivetrains", title: "Drivetrain reference", claim: "A chain transfers force." }],
+    }} />);
+
+    const summary = screen.getByText("Enhanced brief");
+    expect(summary.parentElement).not.toHaveAttribute("open");
+    fireEvent.click(summary);
+    expect(summary.parentElement).toHaveAttribute("open");
+    expect(screen.getByText("Open with a close look at the chainring.")).toBeVisible();
+    expect(screen.getByRole("link", { name: "Drivetrain reference" })).toHaveAttribute("href", "https://example.org/drivetrains");
   });
 });

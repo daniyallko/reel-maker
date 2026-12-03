@@ -2,18 +2,11 @@
 
 import { ArrowSquareOut, DownloadSimple, Pause, Play } from "@phosphor-icons/react";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { getProject, getReelEditor, getReelExport, getReelWaveform, saveReelDesign, saveReelNote, startReelExport } from "@/lib/api";
-import type { ReelClip, ReelDesign, ReelEditorData, ReelExport, StudioOutput } from "@/lib/types";
+import { ApiError, applySceneDraft, draftScene, getProject, getReelEditor, getReelExport, getReelWaveform, getSceneDraft, restoreSceneMotion, saveReelDesign, saveReelNote, setReelNoteStatus, startReelExport } from "@/lib/api";
+import type { ReelClip, ReelDesign, ReelEditorData, ReelExport, SceneDraft, StudioOutput } from "@/lib/types";
 import { clipAt, clock, FPS, ReelFilmstrip, sourceFrame } from "./reel-filmstrip";
 
-const fontStacks = {
-  original: "Arial, sans-serif",
-  sans: '"Liberation Sans", Arial, sans-serif',
-  serif: '"Liberation Serif", Georgia, serif',
-  mono: '"Liberation Mono", monospace',
-};
-
-function ReelPlayer({ id, output, editor, frame, onFrame, standalone, selected, onSelect, waveform, jump }: {
+function ReelPlayer({ id, output, editor, frame, onFrame, standalone, selected, onSelect, waveform, jump, clearJump }: {
   id: string;
   output: StudioOutput;
   editor: ReelEditorData;
@@ -24,19 +17,24 @@ function ReelPlayer({ id, output, editor, frame, onFrame, standalone, selected, 
   onSelect: (id: string) => void;
   waveform: number[];
   jump: { frame: number } | null;
+  clearJump: () => void;
 }) {
   const viewport = useRef<HTMLDivElement>(null);
   const iframe = useRef<HTMLIFrameElement>(null);
   const narration = useRef<HTMLAudioElement>(null);
   const sentFrame = useRef("");
+  const sentAt = useRef<{ time: number; started: number } | null>(null);
+  const [audioFallback, setAudioFallback] = useState("");
+  const [audioAttempt, setAudioAttempt] = useState(0);
+  const audioSource = audioFallback === editor.audio_url ? editor.audio_url.replace("?format=aac", "") : editor.audio_url;
   const maximum = editor.total_frames - 1;
   const [scale, setScale] = useState(0);
   const [playing, setPlaying] = useState(false);
   const [ready, setReady] = useState(false);
+  const [frameAttempt, setFrameAttempt] = useState(0);
+  const [frameError, setFrameError] = useState(false);
   const [error, setError] = useState("");
-  const { design, captions } = editor;
-  const time = frame / FPS;
-  const caption = captions.find((cue) => time >= cue.start && time < cue.end);
+  const { design } = editor;
 
   useEffect(() => {
     const target = viewport.current;
@@ -48,22 +46,41 @@ function ReelPlayer({ id, output, editor, frame, onFrame, standalone, selected, 
 
   useEffect(() => {
     const receive = (event: MessageEvent) => {
-      if (event.source === iframe.current?.contentWindow && event.data?.type === "link2reel-ready") {
+      if (event.source !== iframe.current?.contentWindow) return;
+      if (event.data?.type === "link2reel-ready") {
         sentFrame.current = "";
+        setFrameError(false);
         setReady(true);
+      }
+      const timing = sentAt.current;
+      if (timing && event.data?.type === "link2reel-painted" && event.data.time === timing.time) {
+        sentAt.current = null;
+        if (performance.getEntriesByName("reel-frame-paint", "measure").length >= 200) {
+          performance.clearMeasures("reel-frame-paint");
+        }
+        performance.measure("reel-frame-paint", { start: timing.started, end: performance.now() });
       }
     };
     window.addEventListener("message", receive);
     return () => window.removeEventListener("message", receive);
   }, []);
 
+  useEffect(() => {
+    if (ready) return;
+    const timeout = window.setTimeout(() => setFrameError(true), 10000);
+    return () => window.clearTimeout(timeout);
+  }, [ready, frameAttempt]);
+
   const paint = useCallback((target: number, notify: boolean) => {
     if (!ready) return;
     const time = sourceFrame(editor, target) / FPS;
-    const key = `${time}/${design.font}/${notify}`;
+    const editTime = target / FPS;
+    const caption = editor.captions.find((cue) => editTime >= cue.start && editTime < cue.end)?.text ?? "";
+    const key = `${time}/${design.font}/${notify}/${caption}`;
     if (sentFrame.current === key) return;
     sentFrame.current = key;
-    iframe.current?.contentWindow?.postMessage({ type: "link2reel-frame", time, font: design.font, notify }, "*");
+    sentAt.current = notify ? { time, started: performance.now() } : null;
+    iframe.current?.contentWindow?.postMessage({ type: "link2reel-frame", time, font: design.font, notify, caption }, "*");
   }, [ready, editor, design.font]);
 
   useEffect(() => {
@@ -98,7 +115,11 @@ function ReelPlayer({ id, output, editor, frame, onFrame, standalone, selected, 
     onFrame(clamped);
   }, [maximum, onFrame, paint]);
 
-  useEffect(() => { if (jump) seek(jump.frame); }, [jump, seek]);
+  useEffect(() => {
+    if (!jump) return;
+    seek(jump.frame);
+    clearJump();
+  }, [jump, seek, clearJump]);
 
   async function togglePlayback() {
     const voice = narration.current;
@@ -121,25 +142,33 @@ function ReelPlayer({ id, output, editor, frame, onFrame, standalone, selected, 
       <div className="html-reel-monitor">
       <div className="html-reel-viewport" ref={viewport}>
         <iframe
+          key={frameAttempt}
           ref={iframe}
-          src={`/api/studio/projects/${encodeURIComponent(id)}/frame`}
+          src={`/api/studio/projects/${encodeURIComponent(id)}/frame?motion=${editor.motion_revision ?? "original"}`}
           title={`${output.title} motion graphics`}
           sandbox="allow-scripts"
           style={{ transform: `scale(${scale})` }}
           onLoad={() => iframe.current?.contentWindow?.postMessage({ type: "link2reel-ping" }, "*")}
         />
-        {caption && <div className="html-reel-caption" style={{ fontFamily: fontStacks[design.font] }}><span>{caption.text}</span></div>}
-        {!ready && <p className="html-reel-loading">Loading motion graphics…</p>}
+        {!ready && <div className="html-reel-loading">
+          {frameError ? <button type="button" className="btn btn-secondary" onClick={() => {
+            setFrameError(false);
+            setFrameAttempt((current) => current + 1);
+          }}>Retry motion preview</button> : <span role="status">Loading motion graphics…</span>}
+        </div>}
       </div>
       <audio
-        key={editor.audio_url}
+        key={`${audioSource}:${audioAttempt}`}
         ref={narration}
-        src={editor.audio_url}
+        src={audioSource}
         preload="auto"
         onPlay={() => setPlaying(true)}
         onPause={() => setPlaying(false)}
         onEnded={() => { setPlaying(false); onFrame(maximum); }}
-        onError={() => setError("The audio mix could not load.")}
+        onError={() => {
+          if (audioSource.endsWith("?format=aac")) setAudioFallback(editor.audio_url);
+          else setError("The audio mix could not load.");
+        }}
       />
       <div className="html-reel-controls">
         <button type="button" className="btn btn-primary" disabled={!ready} onClick={togglePlayback}>
@@ -150,7 +179,13 @@ function ReelPlayer({ id, output, editor, frame, onFrame, standalone, selected, 
         <button type="button" className="btn btn-secondary" aria-label="Next frame" disabled={frame === maximum} onClick={() => seek(frame + 1)}>+1</button>
         <output className="mono">{clock(frame)} · Frame {frame + 1} of {maximum + 1}</output>
       </div>
-      {error && <p role="alert">{error}</p>}
+      {error && <div role="alert">
+        <p>{error}</p>
+        <button type="button" className="btn btn-secondary" onClick={() => {
+          setError("");
+          setAudioAttempt((attempt) => attempt + 1);
+        }}>Retry audio</button>
+      </div>}
       </div>
       {standalone ? <input className="html-reel-scrubber" type="range" min={0} max={maximum} value={frame} step={1}
         aria-label="Scrub reel frame" aria-valuetext={`Frame ${frame + 1}, ${clock(frame)}`}
@@ -264,15 +299,26 @@ export function HtmlReel({ id, output, standalone = false }: { id: string; outpu
   const [frame, setFrame] = useState(0);
   const [selected, setSelected] = useState("");
   const [jump, setJump] = useState<{ frame: number } | null>(null);
+  const clearJump = useCallback(() => setJump(null), []);
   const [waveform, setWaveform] = useState<number[]>([]);
-  const [history, setHistory] = useState<{ past: ReelDesign[]; future: ReelDesign[] }>({ past: [], future: [] });
+  const [unsaved, setUnsaved] = useState<Partial<ReelDesign> | null>(null);
   const [draft, setDraft] = useState("");
   const [savingNote, setSavingNote] = useState(false);
   const [savingDesign, setSavingDesign] = useState(false);
+  const [audition, setAudition] = useState(false);
   const [job, setJob] = useState<ReelExport | null>(null);
+  const [exportedEdit, setExportedEdit] = useState<number | null>(null);
+  const exportKey = `reel-export:${id}`;
+  const downloadOnComplete = useRef(false);
+  const [exportNotice, setExportNotice] = useState("");
   const downloadLink = useRef<HTMLAnchorElement>(null);
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState("");
+  const [sceneDraft, setSceneDraft] = useState<SceneDraft | null>(null);
+  const [sceneAccess, setSceneAccess] = useState(false);
+  const [workingScene, setWorkingScene] = useState(false);
+  const canDraftScene = !standalone && Boolean(editor && editor.can_edit !== false) && output.production_provider === "Antigravity CLI";
+  const sceneDrafting = sceneDraft?.status === "drafting";
   const activeClip = editor?.clips.find((clip) => clip.id === selected) ?? (editor ? clipAt(editor, frame) : undefined);
 
   useEffect(() => {
@@ -290,40 +336,102 @@ export function HtmlReel({ id, output, standalone = false }: { id: string; outpu
   }, [id, standalone]);
 
   useEffect(() => {
-    if (job?.status !== "rendering") return;
-    let active = true;
-    const timer = window.setTimeout(async () => {
-      try {
-        const result = await getReelExport(id, job.revision);
-        if (active) setJob(result);
-      } catch (cause) {
-        if (active) setJob({ ...job, status: "failed", error: (cause as Error).message });
+    if (standalone) return;
+    try {
+      const pending = JSON.parse(sessionStorage.getItem(exportKey) ?? "null") as { revision: string; edit: number } | null;
+      if (pending && /^[0-9a-f]{20}$/.test(pending.revision) && Number.isInteger(pending.edit)) {
+        setExportedEdit(pending.edit);
+        setJob({ revision: pending.revision, status: "rendering" });
       }
-    }, 2000);
+    } catch { /* Export status is also available until the tab closes. */ }
+  }, [exportKey, standalone]);
+
+  useEffect(() => {
+    if (!canDraftScene) return;
+    let active = true;
+    let timer: number;
+    async function refresh() {
+      try {
+        const draft = await getSceneDraft(id);
+        if (!active) return;
+        setSceneAccess(true);
+        setSceneDraft(draft);
+        if (draft?.status === "drafting") timer = window.setTimeout(refresh, 2500);
+      } catch (cause) {
+        if (active && sceneDrafting && !(cause instanceof ApiError && [401, 403, 404].includes(cause.status))) {
+          timer = window.setTimeout(refresh, 5000);
+        }
+      }
+    }
+    if (sceneDrafting) timer = window.setTimeout(refresh, 2500);
+    else void refresh();
+    return () => { active = false; window.clearTimeout(timer); };
+  }, [canDraftScene, id, sceneDrafting]);
+
+  useEffect(() => {
+    if (job?.status !== "rendering") return;
+    const revision = job.revision;
+    let active = true;
+    let timer: number;
+    let failures = 0;
+    async function poll() {
+      try {
+        const result = await getReelExport(id, revision);
+        if (active) {
+          setExportNotice("");
+          setJob(result);
+        }
+      } catch (cause) {
+        if (!active) return;
+        if (cause instanceof ApiError && [401, 403, 404].includes(cause.status)) {
+          setJob({ revision, status: "failed", error: cause.message });
+          return;
+        }
+        setExportNotice("Reconnecting to the existing export…");
+        failures += 1;
+        timer = window.setTimeout(poll, Math.min(10000, 2000 * failures));
+      }
+    }
+    timer = window.setTimeout(poll, 2000);
     return () => { active = false; window.clearTimeout(timer); };
   }, [id, job]);
 
   useEffect(() => {
-    if (job?.status === "complete") downloadLink.current?.click();
-  }, [job]);
+    if (!job || job.status === "rendering") return;
+    try { sessionStorage.removeItem(exportKey); } catch { /* Storage can be disabled. */ }
+    if (job.status === "complete" && downloadOnComplete.current) downloadLink.current?.click();
+    downloadOnComplete.current = false;
+  }, [job, exportKey]);
 
   async function updateDesign(design: ReelDesign, action: "edit" | "undo" | "redo" = "edit") {
     if (!editor || savingDesign || savingNote) return;
     const previous = editor.design;
     setSavingDesign(true);
-    setJob(null);
+    setJob((current) => current?.status === "rendering" ? current : null);
     setError("");
     try {
-      const saved = await saveReelDesign(id, design, editor.revision);
+      const saved = await saveReelDesign(id, design, editor.revision, action);
       setEditor(saved);
+      setAudition(false);
       setFrame((current) => Math.min(current, saved.total_frames - 1));
-      setHistory((current) => {
-        if (action === "undo") return { past: current.past.slice(0, -1), future: [previous, ...current.future] };
-        if (action === "redo") return { past: [...current.past, previous], future: current.future.slice(1) };
-        return { past: [...current.past.slice(-39), previous], future: [] };
-      });
+      setUnsaved(null);
     } catch (cause) {
       setError((cause as Error).message);
+      if (cause instanceof ApiError && cause.status === 409) {
+        try {
+          const latest = await getReelEditor(id);
+          setEditor(latest);
+          setFrame((current) => Math.min(current, latest.total_frames - 1));
+          if (action === "edit") {
+            const changed = (Object.keys(design) as (keyof ReelDesign)[]).filter(
+              (key) => JSON.stringify(design[key]) !== JSON.stringify(previous[key]),
+            );
+            setUnsaved(Object.fromEntries(changed.map((key) => [key, design[key]])));
+          }
+        } catch {
+          setError("The latest edit could not be loaded. Try saving again when the connection recovers.");
+        }
+      }
     } finally {
       setSavingDesign(false);
     }
@@ -345,12 +453,33 @@ export function HtmlReel({ id, output, standalone = false }: { id: string; outpu
     }
   }
 
+  async function changeNoteStatus(noteId: string, status: "open" | "resolved") {
+    if (savingNote || savingDesign) return;
+    setSavingNote(true);
+    try {
+      const note = await setReelNoteStatus(id, noteId, status);
+      setEditor((current) => current && ({ ...current, notes: current.notes.map((item) => item.id === noteId ? note : item) }));
+    } catch (cause) {
+      setError((cause as Error).message);
+    } finally {
+      setSavingNote(false);
+    }
+  }
+
   async function exportVideo() {
     if (!editor) return;
     setStarting(true);
     setError("");
+    setExportNotice("");
     try {
-      setJob(await startReelExport(id, editor.design, editor.revision));
+      const result = await startReelExport(id, editor.design, editor.revision);
+      downloadOnComplete.current = true;
+      setExportedEdit(editor.revision);
+      if (result.status === "rendering") {
+        try { sessionStorage.setItem(exportKey, JSON.stringify({ revision: result.revision, edit: editor.revision })); }
+        catch { /* Storage can be disabled. */ }
+      }
+      setJob(result);
     } catch (cause) {
       setError((cause as Error).message);
     } finally {
@@ -358,21 +487,50 @@ export function HtmlReel({ id, output, standalone = false }: { id: string; outpu
     }
   }
 
+  async function reviseScene(action: "draft" | "apply" | "restore", noteOrDraft?: string) {
+    if (!editor || workingScene || savingDesign || savingNote) return;
+    setWorkingScene(true);
+    setError("");
+    try {
+      if (action === "draft" && noteOrDraft) {
+        setSceneDraft(await draftScene(id, noteOrDraft, editor.revision));
+        return;
+      }
+      const snapshot = action === "apply" && noteOrDraft
+        ? await applySceneDraft(id, noteOrDraft, editor.revision)
+        : await restoreSceneMotion(id, editor.revision);
+      setEditor(snapshot);
+      if (action === "apply") setSceneDraft((current) => current && ({ ...current, status: "applied", applied_motion: snapshot.motion_revision }));
+      else setSceneDraft((current) => current?.status === "applied" && current.applied_motion === editor.motion_revision
+        ? { ...current, status: "restored" } : current);
+      setJob((current) => current?.status === "rendering" ? current : null);
+    } catch (cause) {
+      setError((cause as Error).message);
+      if (cause instanceof ApiError && cause.status === 409) {
+        try { setEditor(await getReelEditor(id)); } catch { /* Keep the current editor available. */ }
+      }
+    } finally {
+      setWorkingScene(false);
+    }
+  }
+
   return (
     <div className={standalone ? "html-reel-standalone" : "html-reel-editor"}>
       {standalone && <h1>{output.title}</h1>}
       {!editor && !error && <p role="status">Loading the reel…</p>}
-      {editor && <ReelPlayer id={id} output={output} editor={editor} frame={frame} onFrame={setFrame}
-        standalone={standalone} selected={activeClip?.id ?? ""} onSelect={setSelected} waveform={waveform} jump={jump} />}
-      {editor && !standalone && <div className="html-reel-tools">
-        <a className="btn btn-secondary" href={output.html_url || `/project/${id}/play`} target="_blank" rel="noopener">
+      {editor && <ReelPlayer key={`${id}:${editor.motion_revision ?? "original"}`} id={id} output={output} editor={editor} frame={frame} onFrame={setFrame}
+        standalone={standalone} selected={activeClip?.id ?? ""} onSelect={setSelected} waveform={waveform} jump={jump} clearJump={clearJump} />}
+      {editor && !standalone && editor.can_edit !== false && <div className="html-reel-tools">
+        {editor.claim_verification === "pending" && output.claim_verification === "verified" &&
+          <p role="status">Edited captions need claim review.</p>}
+        <a className="btn btn-secondary" href={`/project/play/?id=${encodeURIComponent(id)}`} target="_blank" rel="noopener">
           <ArrowSquareOut size={18} aria-hidden="true" /> Open HTML in new tab
         </a>
         <div className="reel-edit-actions">
-          <button className="btn btn-secondary" disabled={savingDesign || !history.past.length}
-            onClick={() => updateDesign(history.past[history.past.length - 1], "undo")}>Undo</button>
-          <button className="btn btn-secondary" disabled={savingDesign || !history.future.length}
-            onClick={() => updateDesign(history.future[0], "redo")}>Redo</button>
+          <button className="btn btn-secondary" disabled={savingDesign || !editor.undo?.length}
+            onClick={() => { const design = editor.undo?.at(-1); if (design) void updateDesign(design, "undo"); }}>Undo</button>
+          <button className="btn btn-secondary" disabled={savingDesign || !editor.redo?.length}
+            onClick={() => { const design = editor.redo?.at(-1); if (design) void updateDesign(design, "redo"); }}>Redo</button>
         </div>
         <ClipTools editor={editor} frame={frame} selected={activeClip?.id ?? ""} disabled={savingDesign || savingNote} update={updateDesign} waveform={waveform} />
         <div className="html-reel-design">
@@ -391,6 +549,8 @@ export function HtmlReel({ id, output, standalone = false }: { id: string; outpu
         <div className="reel-edit-actions">
           <button className="btn btn-secondary" disabled={savingDesign} onClick={() =>
             updateDesign({ ...editor.design, music: "original", variation: (editor.design.variation + 1) % 1000001 })}>Try another score</button>
+          {editor.design.music !== "none" && <button type="button" className="btn btn-secondary" aria-expanded={audition}
+            onClick={() => setAudition((value) => !value)}>{audition ? "Close music audition" : "Audition music"}</button>}
           <label>Music volume <input type="range" min={0} max={1} step={0.05} key={`music-${editor.design.music_gain}`}
             defaultValue={editor.design.music_gain} disabled={savingDesign || editor.design.music === "none"}
             onPointerUp={(event) => updateDesign({ ...editor.design, music_gain: Number(event.currentTarget.value) })}
@@ -404,6 +564,8 @@ export function HtmlReel({ id, output, standalone = false }: { id: string; outpu
             <option value={0}>Off</option><option value={12}>0.4 s</option><option value={24}>0.8 s</option><option value={45}>1.5 s</option>
           </select></label>
         </div>
+        {audition && editor.design.music !== "none" && <audio controls preload="none" aria-label="Music only"
+          src={`/api/studio/projects/${encodeURIComponent(id)}/music-preview?revision=${editor.revision}`} />}
         <form onSubmit={addNote} className="html-reel-note">
           <label htmlFor="reel-note">Suggest an edit at frame {frame + 1}</label>
           <textarea id="reel-note" rows={2} maxLength={2000} value={draft} onChange={(e) => setDraft(e.target.value)} />
@@ -413,19 +575,57 @@ export function HtmlReel({ id, output, standalone = false }: { id: string; outpu
           {editor.notes.map((note) => {
             const clip = editor.clips.find((item) => item.start <= note.frame && item.end > note.frame);
             const position = clip ? clip.offset + note.frame - clip.start : null;
+            const draft = sceneDraft?.note_id === note.id ? sceneDraft : null;
             return <li key={note.id}>
               {position === null ? <span>Trimmed out</span> : <button className="mono" onClick={() => setJump({ frame: position })}>{clock(position)} · Frame {position + 1}</button>}
               <p>{note.text}</p>
+              <div className="reel-edit-actions">
+                <button type="button" className="btn btn-secondary" disabled={savingNote || savingDesign || workingScene}
+                  onClick={() => changeNoteStatus(note.id, note.status === "resolved" ? "open" : "resolved")}>
+                  {note.status === "resolved" ? "Reopen" : "Resolve"}
+                </button>
+                {canDraftScene && sceneAccess && note.status === "open" && <button type="button" className="btn btn-secondary"
+                  disabled={workingScene || savingDesign || savingNote || sceneDrafting}
+                  onClick={() => reviseScene("draft", note.id)}>{draft ? "Draft again" : "Draft scene revision"}</button>}
+              </div>
+              {draft && <div className="reel-scene-draft">
+                <p role="status">{draft.status === "drafting" ? draft.review || `Drafting scene ${draft.shot + 1}…` :
+                  draft.status === "applied" ? "Scene revision applied." :
+                  draft.status === "restored" ? "Previous visuals restored." : draft.review}</p>
+                {(draft.status === "ready" || draft.status === "rejected") && <div className="reel-scene-comparison">
+                  {(["before", "after"] as const).map((side) => <figure key={side}>
+                    <figcaption>{side === "before" ? "Approved visuals" : "Proposed visuals"}</figcaption>
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img src={`/api/studio/projects/${encodeURIComponent(id)}/scene-draft/${draft.id}/preview/${side}`}
+                      alt={`Three frames from scene ${draft.shot + 1} ${side} revision`} width={1080} height={640} />
+                  </figure>)}
+                </div>}
+                {draft.status === "ready" && note.status === "open" && (draft.base_revision === editor.revision ?
+                  <button type="button" className="btn btn-secondary" disabled={workingScene || savingDesign || savingNote}
+                    onClick={() => reviseScene("apply", draft.id)}>Apply scene revision</button> :
+                  <p>Draft again to include the latest saved edit.</p>)}
+              </div>}
             </li>;
           })}
         </ul>}
-        {job?.status === "complete" && job.url ? (
-          <a ref={downloadLink} className="btn btn-primary" href={job.url} download><DownloadSimple size={18} aria-hidden="true" /> Save MP4</a>
-        ) : (
+        {canDraftScene && sceneAccess && Boolean(editor.motion_history?.length) &&
+          <button className="btn btn-secondary" disabled={workingScene || savingDesign || savingNote || sceneDrafting}
+            onClick={() => reviseScene("restore")}>Restore previous visuals</button>}
+        {job?.status === "complete" && job.url && (
+          <a ref={downloadLink} className="btn btn-primary" href={job.url} download><DownloadSimple size={18} aria-hidden="true" />
+            {exportedEdit === editor.revision ? "Save MP4" : "Save previous MP4"}</a>
+        )}
+        {(job?.status !== "complete" || exportedEdit !== editor.revision) && (
           <button className="btn btn-primary" type="button" disabled={starting || savingDesign || job?.status === "rendering"} onClick={exportVideo}>
             <DownloadSimple size={18} aria-hidden="true" /> {starting || job?.status === "rendering" ? "Rendering video…" : "Download video"}
           </button>
         )}
+        {exportNotice && <p role="status">{exportNotice}</p>}
+        {unsaved && <div className="reel-edit-actions">
+          <button type="button" className="btn btn-secondary" disabled={savingDesign}
+            onClick={() => updateDesign({ ...editor.design, ...unsaved })}>Apply my changes to the latest revision</button>
+          <button type="button" className="btn btn-secondary" onClick={() => setUnsaved(null)}>Discard pending changes</button>
+        </div>}
         {job?.status === "failed" && <p role="alert">{job.error || "The export failed. Try exporting again."}</p>}
       </div>}
       {error && <p role="alert">{error}</p>}

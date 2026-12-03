@@ -1,12 +1,108 @@
-from fastapi import FastAPI
+import asyncio
+import hmac
+from contextlib import asynccontextmanager
+from functools import lru_cache
+
+from fastapi import FastAPI, Request
 from fastapi.responses import Response
+from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
 from app.api import router, settings
-from app.studio.api import router as studio_router
+from app.admission import UploadBodyLimit
+from app.project_access import DASHBOARD_ASSERTION, EDITOR_IMAGE, PUBLIC_MEDIA, STUDIO_PROJECT, DashboardIdentity, ProjectAccess
+from app.studio.api import exports as studio_exports, manager as studio_manager, router as studio_router
+from app.studio.api import scene_revisions
 
-app = FastAPI(title="CUTLINE", version="0.1.0")
+
+@asynccontextmanager
+async def lifespan(_app):
+    workers = []
+    if settings.studio_recover_on_startup:
+        workers.append(asyncio.create_task(studio_manager.recover_pending()))
+    if studio_exports.inline:
+        workers.append(asyncio.create_task(studio_exports.run_pending(settings.data_dir)))
+    try:
+        yield
+    finally:
+        for worker in workers:
+            worker.cancel()
+        await scene_revisions.stop()
+        await asyncio.gather(*workers, return_exceptions=True)
+
+
+app = FastAPI(title="CUTLINE", version="0.1.0", lifespan=lifespan)
+dashboard = DashboardIdentity()
+
+
+@lru_cache(maxsize=4)
+def project_access(path):
+    return ProjectAccess(path)
+
+
+@app.middleware("http")
+async def verify_deployed_origin(request: Request, call_next):
+    secret = settings.deploy_origin_secret
+    if secret and request.url.path != "/api/health":
+        supplied = request.headers.get("X-Reel-Origin-Secret", "")
+        if not hmac.compare_digest(supplied.encode(), secret.encode()):
+            return Response(status_code=403)
+    path = request.url.path.rstrip("/")
+    if settings.project_access_enabled and path != "/api/health" and path.startswith(("/api/", "/media/")):
+        issuer = (settings.access_team_domain or "").rstrip("/")
+        audience = settings.access_audience
+        if not (secret and issuer and audience):
+            return Response(status_code=503)
+        actor = await dashboard.verify(request.headers.get(DASHBOARD_ASSERTION, ""), issuer, audience)
+        if actor is None:
+            return Response(status_code=401)
+        access = await asyncio.to_thread(project_access, settings.data_dir / ".studio-state" / "projects.sqlite3")
+        request.app.state.project_access = access
+        request.state.actor = actor
+        request.state.access_issuer = issuer
+        route = STUDIO_PROJECT.fullmatch(path)
+        quota = None
+        if request.method == "POST" and path in {"/api/projects", "/api/studio/projects"}:
+            quota = ("generation", settings.generation_limit_hourly, 3600)
+        if route:
+            studio, project_id, action = route.groups()
+            is_create = request.method == "POST" and action is None and project_id in (
+                {"sample", "inputs"} if studio else {"sample"}
+            )
+            if not is_create:
+                level = ("owner" if action and action.startswith("grants") else
+                         "edit" if studio and action and action.startswith("scene-draft") else
+                         "view" if request.method in {"GET", "HEAD"} else "edit")
+                if not await asyncio.to_thread(access.allows, project_id, actor, level, "studio" if studio else "trailer"):
+                    return Response(status_code=404)
+            if is_create or request.method == "POST" and action in {"resume", "scene-draft"}:
+                quota = ("generation", settings.generation_limit_hourly, 3600)
+            elif request.method == "POST" and action == "exports":
+                quota = ("export", settings.export_limit_hourly, 3600)
+            elif request.method == "GET" and action == "stills":
+                quota = ("stills", settings.stills_limit_minute, 60)
+        elif path.startswith("/media/"):
+            parts = request.url.path.split("/", 3)
+            if len(parts) != 4:
+                return Response(status_code=404)
+            _, _, project_id, relative = parts
+            if PUBLIC_MEDIA.fullmatch(relative):
+                permitted = await asyncio.to_thread(access.allows, project_id, actor, "view")
+            elif EDITOR_IMAGE.fullmatch(relative):
+                permitted = await asyncio.to_thread(access.allows, project_id, actor, "edit")
+            else:
+                permitted = False
+            if not permitted:
+                return Response(status_code=404)
+        if quota:
+            retry_after = await asyncio.to_thread(access.consume, actor, *quota)
+            if retry_after:
+                return JSONResponse({"detail": "Your project request limit has been reached. Try again later."},
+                                    status_code=429, headers={"Retry-After": str(retry_after)})
+    return await call_next(request)
+
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["http://localhost:3000", "http://127.0.0.1:3000"],
@@ -15,6 +111,7 @@ app.add_middleware(
     allow_headers=["*"],
     expose_headers=["Content-Length", "Content-Range"],
 )
+app.add_middleware(UploadBodyLimit, settings=settings)
 app.include_router(router)
 app.include_router(studio_router)
 class ProjectMedia(StaticFiles):

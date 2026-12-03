@@ -50,11 +50,11 @@ async function run() {
     const submitBtn = page.locator("button[type='submit']");
     await submitBtn.click();
 
-    // Wait for navigation to /project/[id]
+    // Wait for navigation to the static project entry.
     console.log("[E2E] Waiting for navigation to project page...");
-    await page.waitForURL(/\/project\/[a-f0-9]+/, { timeout: 15000 });
+    await page.waitForURL(/\/project\/?\?id=[a-f0-9]+/, { timeout: 15000 });
     const projectUrl = page.url();
-    const projectId = projectUrl.split("/").pop();
+    const projectId = new URL(projectUrl).searchParams.get("id");
     console.log(`[E2E] Project created: ${projectId} (${projectUrl})`);
 
     await page.screenshot({ path: path.join(OUTPUT_DIR, "02-project-screening.png") });

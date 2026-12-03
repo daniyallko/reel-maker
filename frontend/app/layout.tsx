@@ -14,8 +14,8 @@ const spaceMono = Space_Mono({
 const anton = Anton_SC({ subsets: ["latin"], weight: "400", variable: "--font-anton-sc", display: "swap" });
 
 export const metadata: Metadata = {
-  title: "glyph animals — LINK2REEL",
-  description: "Turn any public URL into a sourced vertical motion video.",
+  title: "LINK2REEL",
+  description: "Turn a story, public link, or supporting document into an editable vertical motion reel.",
 };
 
 export const viewport: Viewport = {

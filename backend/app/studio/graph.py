@@ -83,6 +83,12 @@ async def research_bundle(
         plan = fallback_research_plan(harvested, style)
         return harvested, fallback_research_report(harvested, plan, [])
 
+    if bundle is not None and (not bundle.search_public or not needs_harvest and not bundle.user_description):
+        primary = await harvest(source_url, project_dir) if needs_harvest else None
+        harvested = merge_source_bundle(primary, bundle) if primary else bundle
+        plan = fallback_research_plan(harvested, style)
+        return harvested, await provider.synthesize_research(harvested, plan, [])
+
     if needs_harvest and bundle is None:
         harvested = await harvest(source_url, project_dir)
         plan = await provider.plan_research(harvested, style)
@@ -92,13 +98,20 @@ async def research_bundle(
 
     if needs_harvest:
         harvest_task = asyncio.create_task(harvest(source_url, project_dir))
-        plan = await provider.plan_research(bundle, style)
+        public_bundle = bundle.model_copy(update={
+            "title": source_url, "dom_copy": source_url, "assets": [], "citations": [], "image_paths": [],
+        })
+        plan = await provider.plan_research(public_bundle, style)
         research_task = asyncio.create_task(research_queries(source_url, plan.queries))
         primary, sources = await asyncio.gather(harvest_task, research_task)
         harvested = merge_source_bundle(primary, bundle)
     else:
         harvested = bundle
-        plan = await provider.plan_research(bundle, style)
+        public_bundle = bundle.model_copy(update={
+            "title": bundle.user_description[:80], "dom_copy": bundle.user_description,
+            "assets": [], "citations": [], "image_paths": [],
+        })
+        plan = await provider.plan_research(public_bundle, style)
         sources = await research_queries(source_url, plan.queries)
     report = await provider.synthesize_research(harvested, plan, sources)
     return harvested, report

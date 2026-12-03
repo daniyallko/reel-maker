@@ -1,0 +1,27 @@
+[Unit]
+Description=Reel Maker API and Antigravity jobs
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=reelmaker
+Group=reelmaker
+WorkingDirectory=/opt/reel-maker/backend
+StateDirectory=reel-maker
+Environment=HOME=/var/lib/reel-maker
+Environment=PATH=/var/lib/reel-maker/.local/bin:/usr/local/bin:/usr/bin:/bin
+EnvironmentFile=/etc/reel-maker/backend.env
+ExecStart=/opt/reel-maker/backend/.venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000 --workers 1 --timeout-graceful-shutdown 20
+Restart=on-failure
+RestartSec=4
+TimeoutStopSec=30
+UMask=0077
+PrivateTmp=true
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+RestrictSUIDSGID=true
+
+[Install]
+WantedBy=multi-user.target

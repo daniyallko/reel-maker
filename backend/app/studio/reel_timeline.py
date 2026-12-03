@@ -90,10 +90,15 @@ def artifact_key(*values):
     return hashlib.sha256(json.dumps(values, sort_keys=True).encode()).hexdigest()[:20]
 
 
-def audio_revision(directory, design, clips):
+def audio_revision(directory, design, clips, score=None, score_version=3):
     voice = (directory / "audio/narration.wav").stat()
-    return artifact_key("mix-v3", voice.st_mtime_ns, voice.st_size, clips, design.music,
-                        design.variation, design.music_gain, design.voice_gain, design.fade_frames)
+    inputs = ("mix-v3", voice.st_mtime_ns, voice.st_size, clips, design.music,
+              design.variation, design.music_gain, design.voice_gain, design.fade_frames)
+    if score and design.music == "original":
+        inputs += (score.model_dump(),)
+    if score_version != 3 and design.music == "original":
+        inputs += (score_version,)
+    return artifact_key(*inputs)
 
 
 def _atomic_file(path, writer):
@@ -123,6 +128,22 @@ def _write_audio(path, signal):
     _atomic_file(path, write)
 
 
+def browser_audio_path(master: Path) -> Path:
+    return master.with_name(f"{master.stem}-aac-v1.m4a")
+
+
+def browser_audio(master: Path) -> Path:
+    path = browser_audio_path(master)
+    if not path.is_file():
+        def encode(pending):
+            subprocess.run([
+                "ffmpeg", "-v", "error", "-nostdin", "-y", "-i", str(master), "-map", "0:a:0",
+                "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", str(pending),
+            ], check=True, capture_output=True, timeout=30)
+        _atomic_file(path, encode)
+    return path
+
+
 def waveform(directory):
     path = directory / "audio/narration.wav"
     stat = path.stat()
@@ -140,13 +161,17 @@ def _score(directory, board, clips, total, variation):
     scene_energy = {"launch": 0.78, "tech_launch": 0.64, "deep_dive": 0.39, "founder": 0.52, "roast": 0.68}
     mood = scene_energy.get(board.style, 0.5)
     seed = artifact_key(directory.name, board.title, board.style, variation)
-    path = directory / "audio" / f"score-{artifact_key('score-v3', seed, clips, total)}.wav"
+    direction = board.score
+    score_key = (f"score-v{board.score_version}", seed, clips, total)
+    if direction:
+        score_key += (direction.model_dump(),)
+    path = directory / "audio" / f"score-{artifact_key(*score_key)}.wav"
     if path.is_file():
         return _read_audio(path)
     rng = np.random.default_rng(int(seed, 16))
     seconds = total / FPS
     t = np.arange(total * SAMPLES_PER_FRAME) / RATE
-    beat = 60 / (64 + mood * 54 + rng.uniform(-9, 9))
+    beat = 60 / ((direction.tempo if direction else 64 + mood * 54) + rng.uniform(-9, 9))
     root = rng.choice([55, 61.74, 65.41, 73.42, 82.41, 98])
     progression = rng.choice([[0, 5, 9, 7], [0, 8, 3, 10], [0, 7, 5, 9], [0, 2, 7, 5]])
     rhythm = rng.choice([0.5, 0.75, 1.0])
@@ -156,25 +181,38 @@ def _score(directory, board, clips, total, variation):
     directions = {scene.id: tones.get(scene.tone, 0) for scene in board.scenes}
     scene_levels = np.clip(mood * np.linspace(0.55, 1, len(clips)) +
                            [directions[clip["scene_id"]] for clip in clips], 0.12, 1)
+    if direction and len(direction.energy) == len(board.scenes):
+        levels = {scene.id: energy for scene, energy in zip(board.scenes, direction.energy, strict=True)}
+        scene_levels = np.clip([levels[clip["scene_id"]] for clip in clips], 0.12, 1)
     if len(clips) > 1:
         scene_levels[-1] *= 0.65
     energy = np.interp(t, [0, *((boundaries[:-1] + boundaries[1:]) / 2), seconds],
                        [scene_levels[0], *scene_levels, scene_levels[-1]])
     music = np.zeros_like(t)
+    instrument = rng.integers(4)
+    if direction and variation == 0:
+        instrument = ("pluck", "mallet", "synth", "bass").index(direction.instrument)
     decay, harmonics, pad_level, rhythm_level = (
         (10, (0.42, 0.12), 0.15, 0.95),  # plucked strings
         (16, (0.08, 0.28), 0.15, 0.6),   # soft mallets
         (3.5, (0.19, 0.04), 0.29, 0.35), # warm synth
         (7, (0.32, 0.21), 0.18, 1.1),    # pulsing bass
-    )[rng.integers(4)]
+    )[instrument]
     for bar, start in enumerate(np.arange(0, seconds, beat * 4)):
         left, right = int(start * RATE), min(len(t), int((start + beat * 4) * RATE))
         local = t[left:right] - t[left]
         pitch = root * 2 ** (progression[bar % len(progression)] / 12)
         tones = pitch * 2 ** (np.array([0, rng.choice([3, 4]), 7, 12]) / 12)
         pad = sum(np.sin(2 * np.pi * tone * local) for tone in tones) / len(tones)
-        pulse = local % (beat * rhythm)
-        note_index = (local / (beat * rhythm)).astype(int) % len(tones)
+        if board.score_version == 4:
+            steps = np.array(([0, .5, 1.5, 2.25, 3, 3.5], [0, 1, 2.5, 3.5],
+                              [0, 2, 3.25], [0, .75, 1.75, 2, 3])[instrument]) * beat
+            selected = np.maximum(0, np.searchsorted(steps, local, side="right") - 1)
+            pulse = local - steps[selected]
+            note_index = (selected + bar) % len(tones)
+        else:
+            pulse = local % (beat * rhythm)
+            note_index = (local / (beat * rhythm)).astype(int) % len(tones)
         lead = np.sin(4 * np.pi * tones[note_index] * pulse)
         lead += harmonics[0] * np.sin(8 * np.pi * tones[note_index] * pulse)
         lead += harmonics[1] * np.sin(12 * np.pi * tones[note_index] * pulse)
@@ -189,22 +227,26 @@ def _score(directory, board, clips, total, variation):
     return stereo
 
 
-def mixed_audio(directory, board, design, clips, total, revision):
+def mixed_audio(directory, board, design, clips, total, revision, *, music_only=False, source_audio=None):
     path = directory / "audio" / f"mix-{revision}.wav"
     if path.is_file():
         return path
-    original = _read_audio(directory / "audio/narration.wav")
+    if design.voice_gain == 0 and (design.music == "none" or design.music_gain == 0):
+        _write_audio(path, np.zeros((total * SAMPLES_PER_FRAME, 2), dtype=np.float32))
+        return path
     voice = np.zeros((total * SAMPLES_PER_FRAME, 2), dtype=np.float32)
-    for clip in clips:
-        src, end, dst = (clip[key] * SAMPLES_PER_FRAME for key in ("start", "end", "offset"))
-        block = original[src:end].copy()
-        if len(block):
-            edge = min(RATE // 200, len(block) // 2)
-            if edge:
-                fade = np.linspace(0, 1, edge)[:, None]
-                block[:edge] *= fade
-                block[-edge:] *= fade[::-1]
-            voice[dst:dst + len(block)] = block
+    if not music_only:
+        original = _read_audio(source_audio or directory / "audio/narration.wav")
+        for clip in clips:
+            src, end, dst = (clip[key] * SAMPLES_PER_FRAME for key in ("start", "end", "offset"))
+            block = original[src:end].copy()
+            if len(block):
+                edge = min(RATE // 200, len(block) // 2)
+                if edge:
+                    fade = np.linspace(0, 1, edge)[:, None]
+                    block[:edge] *= fade
+                    block[-edge:] *= fade[::-1]
+                voice[dst:dst + len(block)] = block
     mix = voice * design.voice_gain
     if design.music != "none" and design.music_gain:
         if design.music == "original":
@@ -227,7 +269,7 @@ def mixed_audio(directory, board, design, clips, total, revision):
         mix += bed[:len(voice)] * envelope[:, None] * design.music_gain
     scenes = {scene.id: scene for scene in board.scenes}
     starts = {clip.scene_id: clip.start for clip in source_clips(board)}
-    for clip in clips:
+    for clip in [] if music_only else clips:
         effect = scenes[clip["scene_id"]].sfx
         if effect != "none" and clip["start"] == starts[clip["scene_id"]]:
             name, volume = SFX_FILES[effect]

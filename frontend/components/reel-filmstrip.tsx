@@ -67,13 +67,13 @@ export function ReelFilmstrip({ id, editor, output, frame, onSeek, selected, onS
 
   useEffect(() => {
     if (!missing) return;
-    let active = true;
+    const request = new AbortController();
     const timeout = window.setTimeout(() => {
-      getReelStills(id, missing, font).then((next) => {
-        if (active) setStills((current) => ({ ...current, [font]: [...(current[font] ?? []), ...next] }));
+      getReelStills(id, missing, font, request.signal).then((next) => {
+        if (!request.signal.aborted) setStills((current) => ({ ...current, [font]: [...(current[font] ?? []), ...next] }));
       }).catch(() => {});
     }, 160);
-    return () => { active = false; window.clearTimeout(timeout); };
+    return () => { request.abort(); window.clearTimeout(timeout); };
   }, [id, missing, font]);
 
   const percent = (value: number) => (value - start) / Math.max(1, count - 1) * 100;

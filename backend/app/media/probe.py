@@ -18,7 +18,10 @@ def probe_media(path: Path) -> dict:
         "json",
         str(path),
     ]
-    result = subprocess.run(command, capture_output=True, text=True)
+    try:
+        result = subprocess.run(command, capture_output=True, text=True, timeout=30)
+    except subprocess.TimeoutExpired as error:
+        raise MediaProbeError(f"Timed out inspecting {path.name}") from error
     if result.returncode:
         raise MediaProbeError(result.stderr.strip() or f"Could not inspect {path.name}")
     return json.loads(result.stdout)

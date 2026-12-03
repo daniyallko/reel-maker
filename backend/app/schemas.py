@@ -28,6 +28,7 @@ class ProjectStatus(StrEnum):
     RUNNING = "running"
     COMPLETE = "complete"
     FAILED = "failed"
+    CANCELLED = "cancelled"
 
 
 class AssetInput(BaseModel):
@@ -120,7 +121,7 @@ class AgentStatusEvent(BaseModel):
     id: int = 0
     project_id: str
     agent: str
-    status: Literal["pending", "running", "complete", "failed"]
+    status: Literal["pending", "running", "complete", "failed", "cancelled"]
     message: str
     progress: float = Field(ge=0, le=100)
     timestamp: float

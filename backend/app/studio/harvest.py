@@ -9,6 +9,7 @@ from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 from playwright.async_api import async_playwright
 
 from app.studio.schemas import HarvestResult, StudioAsset
+from app.studio.sources import MAX_IMAGE_PIXELS
 from app.studio.urls import validate_public_url
 
 MAX_IMAGE_BYTES = 10 * 1024 * 1024
@@ -23,6 +24,8 @@ def validate_image_bytes(data: bytes) -> None:
         raise ValueError("Image exceeds the 10 MB source limit")
     try:
         with Image.open(io.BytesIO(data)) as image:
+            if image.width * image.height > MAX_IMAGE_PIXELS:
+                raise ValueError("Downloaded image exceeds the pixel limit")
             image.verify()
     except Exception as error:
         raise ValueError("Downloaded file is not a valid image") from error
@@ -46,24 +49,23 @@ async def download_image(client: httpx.AsyncClient, url: str) -> bytes:
     current = url
     for _ in range(5):
         await validate_public_url(current)
-        response = await client.get(current, follow_redirects=False)
-        if response.is_redirect:
-            current = urljoin(current, response.headers["location"])
-            continue
-        response.raise_for_status()
-        length = int(response.headers.get("content-length", "0") or 0)
-        if length > MAX_IMAGE_BYTES:
-            raise ValueError("Image exceeds the 10 MB source limit")
-        content_type = response.headers.get("content-type", "")
-        if not content_type.startswith("image/"):
-            raise ValueError("Source URL is not an image")
-        chunks: list[bytes] = []
-        size = 0
-        async for chunk in response.aiter_bytes():
-            size += len(chunk)
-            if size > MAX_IMAGE_BYTES:
+        async with client.stream("GET", current, follow_redirects=False) as response:
+            if response.is_redirect:
+                current = urljoin(current, response.headers["location"])
+                continue
+            response.raise_for_status()
+            length = int(response.headers.get("content-length", "0") or 0)
+            if length > MAX_IMAGE_BYTES:
                 raise ValueError("Image exceeds the 10 MB source limit")
-            chunks.append(chunk)
+            if not response.headers.get("content-type", "").startswith("image/"):
+                raise ValueError("Source URL is not an image")
+            chunks: list[bytes] = []
+            size = 0
+            async for chunk in response.aiter_bytes():
+                size += len(chunk)
+                if size > MAX_IMAGE_BYTES:
+                    raise ValueError("Image exceeds the 10 MB source limit")
+                chunks.append(chunk)
         data = b"".join(chunks)
         validate_image_bytes(data)
         return data
@@ -90,7 +92,7 @@ async def harvest(url: str, project_dir: Path, *, record_scroll: bool = True) ->
     async with async_playwright() as playwright:
         browser = await playwright.chromium.launch()
         recording = {"record_video_dir": str(video_dir), "record_video_size": {"width": 1080, "height": 1920}}
-        context = await browser.new_context(viewport={"width": 1080, "height": 1920},
+        context = await browser.new_context(viewport={"width": 1080, "height": 1920}, service_workers="block",
                                             **(recording if record_scroll else {}))
         page = await context.new_page()
         await configure_harvest_page(page)

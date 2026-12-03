@@ -3,7 +3,7 @@
 import { ArrowClockwise, Check, CircleNotch, XCircle } from "@phosphor-icons/react";
 import { AnimatePresence, motion } from "motion/react";
 import { useState } from "react";
-import { resumeReel } from "@/lib/api";
+import { cancelReel, resumeReel } from "@/lib/api";
 import type { StudioProjectSnapshot } from "@/lib/types";
 import type { ConnectionState } from "@/lib/use-project-events";
 import { useMotionPreference as useReducedMotion } from "@/lib/use-motion-preference";
@@ -14,8 +14,10 @@ import { Button } from "./ui";
 
 const AGENTS = [
   ["harvester", "Web Harvester"],
+  ["brief_editor", "Brief Editor"],
   ["researcher", "Story Researcher"],
   ["scriptwriter", "Narrative Scriptwriter"],
+  ["fact_checker", "Claim Review"],
   ["nano_visuals", "Scene Asset Director"],
   ["voice_studio", "Narration Studio"],
   ["motion_coder", "Motion Director"],
@@ -28,6 +30,7 @@ export function StudioScreening({ project, connection, onRetry, error }: { proje
   const [species, setSpecies] = useState<SpeciesKey>("moth");
   const [settings, setSettings] = useState<GlyphSettings>(DEFAULT_SETTINGS);
   const [resuming, setResuming] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
   const [resumeError, setResumeError] = useState("");
   const reduceMotion = Boolean(useReducedMotion());
   const events = project?.events ?? [];
@@ -38,9 +41,24 @@ export function StudioScreening({ project, connection, onRetry, error }: { proje
   const currentLabel = current?.agent === "pipeline" ? "Pipeline" : AGENTS.find(([id]) => id === current?.agent)?.[1] ?? "Studio preparation";
   const sourceTitle = project?.source_title || project?.source_url || "Preparing your source";
   const isWebSource = Boolean(project?.source_url.startsWith("http://") || project?.source_url.startsWith("https://"));
-  const connectionLabel = project?.status === "failed" ? "Production stopped" : connection === "live" ? "Live production" : connection === "stale" ? "Reconnecting to live updates" : connection === "closed" ? "Production review closed" : "Connecting to the studio";
+  const connectionLabel = project?.status === "cancelled" ? "Generation cancelled"
+    : project?.status === "failed" ? "Production stopped" : connection === "live" ? "Live production" : connection === "stale" ? "Reconnecting to live updates" : connection === "closed" ? "Production review closed" : "Connecting to the studio";
 
-  async function retry() {
+  async function cancel() {
+    if (!project) return;
+    setCancelling(true);
+    setResumeError("");
+    try {
+      await cancelReel(project.id);
+      onRetry();
+    } catch (cause) {
+      setResumeError((cause as Error).message);
+    } finally {
+      setCancelling(false);
+    }
+  }
+
+  async function retry(asDraft = false) {
     if (!project?.can_resume) {
       onRetry();
       return;
@@ -48,7 +66,8 @@ export function StudioScreening({ project, connection, onRetry, error }: { proje
     setResuming(true);
     setResumeError("");
     try {
-      await resumeReel(project.id);
+      if (asDraft) await resumeReel(project.id, true);
+      else await resumeReel(project.id);
       onRetry();
     } catch (cause) {
       setResumeError((cause as Error).message);
@@ -72,16 +91,22 @@ export function StudioScreening({ project, connection, onRetry, error }: { proje
             <div className="h-full origin-left bg-white transition-transform duration-500" style={{ transform: `scaleX(${progress / 100})` }} />
           </div>
           <p className="sr-only" role="status" aria-live="polite">{latest?.message ?? "Connecting to the studio"}</p>
+          {project?.can_cancel && <Button className="mt-5" disabled={cancelling} onClick={cancel}>
+            {cancelling ? "Cancelling…" : "Cancel generation"}
+          </Button>}
+          {project?.can_cancel && resumeError && <p role="alert">{resumeError}</p>}
         </div>
 
         <>
           {project?.error || error ? (
             <section className="studio-panel mx-auto mb-6 max-w-2xl p-6 text-center" role="alert">
               <XCircle size={30} className="mx-auto mb-4 text-white" aria-hidden="true" />
-              <h2 className="text-2xl">The reel jammed.</h2>
+              <h2 className="text-2xl">{project?.status === "cancelled" ? "Generation cancelled" : "The reel jammed."}</h2>
               <p className="mt-3 text-sm leading-6 text-white/55">{project?.error || error}</p>
-              <Button className="mt-5" disabled={resuming} onClick={retry}><ArrowClockwise size={17} aria-hidden="true" />
+              <Button className="mt-5" disabled={resuming} onClick={() => retry()}><ArrowClockwise size={17} aria-hidden="true" />
                 {resuming ? "Resuming…" : project?.can_resume ? "Resume generation" : "Reconnect"}</Button>
+              {project?.can_resume && project.status === "failed" && project.quality_mode === "strict" &&
+                <Button className="mt-5 ml-2" disabled={resuming} onClick={() => retry(true)}>Generate draft</Button>}
               {resumeError && <p className="mt-3 text-sm">{resumeError}</p>}
             </section>
           ) : null}

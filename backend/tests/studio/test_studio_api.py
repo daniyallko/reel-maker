@@ -108,8 +108,9 @@ def test_project_and_event_routes_exist(monkeypatch):
 def test_multipart_source_endpoint_accepts_text_and_files(monkeypatch):
     called = {}
 
-    async def fake_create_input(source, style, voice, files, quality_mode="strict"):
-        called.update(source=source, style=style, voice=voice, files=files, quality_mode=quality_mode)
+    async def fake_create_input(source, style, voice, files, quality_mode="strict", *, search_public=True):
+        called.update(source=source, style=style, voice=voice, files=files, quality_mode=quality_mode,
+                      search_public=search_public)
         return StudioProjectSnapshot(
             id="input-demo",
             status="queued",
@@ -123,13 +124,15 @@ def test_multipart_source_endpoint_accepts_text_and_files(monkeypatch):
     monkeypatch.setattr(manager, "create_input", fake_create_input)
     response = TestClient(app).post(
         "/api/studio/projects/inputs",
-        data={"source": "A cinematic story", "style": "tech_launch", "voice": "Aoede", "quality_mode": "draft"},
+        data={"source": "A cinematic story", "style": "tech_launch", "voice": "Aoede",
+              "quality_mode": "draft", "search_public": "false"},
         files=[
             ("files", ("notes.txt", b"Evidence", "text/plain")),
             ("files", ("visual.png", b"png-bytes", "image/png")),
         ],
     )
     assert response.status_code == 202
+    assert called["search_public"] is False
     assert response.json()["source_title"] == "A cinematic story"
     assert called["source"] == "A cinematic story"
     assert called["quality_mode"] == "draft"

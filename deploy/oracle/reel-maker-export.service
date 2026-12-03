@@ -1,0 +1,27 @@
+[Unit]
+Description=Reel Maker MP4 export worker
+
+[Service]
+Type=simple
+User=reelmaker
+Group=reelmaker
+WorkingDirectory=/opt/reel-maker/backend
+StateDirectory=reel-maker
+Environment=HOME=/var/lib/reel-maker
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+Environment=CUTLINE_DATA_DIR=/var/lib/reel-maker/data
+ExecStart=/opt/reel-maker/backend/.venv/bin/python -m app.studio.export_worker
+Restart=on-failure
+RestartSec=4
+KillSignal=SIGINT
+TimeoutStopSec=30
+UMask=0077
+PrivateNetwork=true
+PrivateTmp=true
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+RestrictSUIDSGID=true
+
+[Install]
+WantedBy=multi-user.target

@@ -21,7 +21,7 @@ class ModelAtCapacity(RuntimeError):
 class StudioModelAPI:
     def __init__(self, settings):
         self.used_models: list[str] = []
-        self.amd = bool(settings.amd_tokenlab_api_key)
+        self.amd = settings.effective_studio_provider == "amd"
         if self.amd:
             self.label = "AMD TokenLab"
             self.endpoint = AMD_CHAT_ENDPOINT

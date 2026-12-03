@@ -48,7 +48,7 @@ export function StudioPremiere({ output, sourceUrl, projectId }: { output: Studi
               {sourceUrl && <p className="premiere-source">SOURCE / {isWebSource ? <a href={sourceUrl} target="_blank" rel="noopener noreferrer">{sourceUrl}</a> : output.title}</p>}
             </div>
           </div>
-          <Link href="/" className="btn btn-secondary"><Play size={17} aria-hidden="true" /> New URL</Link>
+          <Link href="/" className="btn btn-secondary"><Play size={17} aria-hidden="true" /> New reel</Link>
         </header>
 
         <div className="premiere-metrics" aria-label="Video metadata">
@@ -118,6 +118,26 @@ export function StudioPremiere({ output, sourceUrl, projectId }: { output: Studi
               <button type="button" className="btn btn-secondary min-h-11 px-3 text-xs" onClick={copyScript}><Copy size={16} aria-hidden="true" /> Copy script</button>
             </div>
             <pre className="premiere-script-text">{output.script}</pre>
+            {output.enhanced_brief && <details className="studio-brief">
+              <summary>Enhanced brief</summary>
+              <p>{output.enhanced_brief}</p>
+            </details>}
+            {output.claim_verification && <details className="studio-brief">
+              <summary>{output.claim_verification === "verified" ? "Original claim review"
+                : output.claim_verification === "pending" ? "Claim verification pending" : "Legacy review"}</summary>
+              {output.scenes.flatMap((scene) => scene.claims ?? []).filter((claim) => claim.evidence).map((claim) => (
+                <div key={claim.id} className="mt-3">
+                  <p>{claim.text}</p>
+                  <blockquote>{claim.evidence?.claim}</blockquote>
+                  {(claim.evidence?.url.startsWith("https://") || claim.evidence?.url.startsWith("http://"))
+                    ? <a href={claim.evidence.url} target="_blank" rel="noreferrer">{claim.evidence.title}</a>
+                    : <span>{claim.evidence?.title}</span>}
+                  {claim.evidence?.locator && <small> · {claim.evidence.locator}</small>}
+                </div>
+              ))}
+              {output.claim_verification === "pending" && <p>Claims in this draft still need evidence review.</p>}
+              {output.claim_verification === "legacy_review" && <p>This project uses an earlier review format.</p>}
+            </details>}
           </section>
           <section className="studio-panel p-5" aria-label="Cited sources">
             <h2>Cited sources</h2>

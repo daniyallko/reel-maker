@@ -1,25 +1,33 @@
 """Single-provider motion studio with local speech and rendering."""
 import asyncio
+import hashlib
 import io
 import json
 import re
 import time
 import wave
 from functools import lru_cache
+from urllib.parse import urlsplit
 
 import httpx
 from playwright.async_api import Error as BrowserError
 
 from app.studio.audio import NarrationOverrun, produce_audio
+from app.studio.antigravity import AntigravityError, AntigravityProvider
+from app.studio.cinematic import inline_script_json
+from app.studio.claim_review import ClaimReviewBatch, claim_prompt, collect_claims, confirm_claims
+from app.studio.direction import DirectedPlan, DirectedReview, EnhancedBrief, ResearchIntent
 from app.studio.tokenlab import StudioModelAPI, ask
 from app.studio.motion import sanitize_motion_html
 from app.studio.motion_recipes import MotionRecipe, RECIPE_PROMPT, recipe_body
 from app.studio.html_reel import prepare_reel
 from app.studio.reel_accuracy import check_support, evidence_passages, piper_word_timings, render_cues
 from app.studio.reel_timeline import _atomic_file, artifact_key
+from app.studio.reel_skills import skilled_prompt
+from app.studio.research import lookup_research
 from app.studio.schemas import SourceCitation, Storyboard, StoryScene, StudioAsset
 from app.studio.timeline import align_audio_timeline
-from app.studio.vision import capture_keyframes, director_review_times, review_sheets
+from app.studio.vision import capture_keyframes, director_review_times, motion_diagnostics, review_sheets
 
 VOICE_CADENCE = {
     "Fenrir": 1.04,
@@ -27,6 +35,14 @@ VOICE_CADENCE = {
     "Puck": 0.94,
     "Aoede": 0.98,
     "Lessac": 1.00,
+}
+VOICE_PROSODY = {
+    # Tempo multiplier, duration variation, and timbre variation.
+    "neutral": (1.0, 0.80, 0.65),
+    "curious": (0.98, 0.91, 0.70),
+    "measured": (1.06, 0.66, 0.61),
+    "building": (0.96, 0.93, 0.76),
+    "reflective": (1.08, 0.71, 0.57),
 }
 
 DEFAULT_PALETTE = {
@@ -68,7 +84,8 @@ def _normalize_palette(raw: dict | None) -> dict[str, str]:
 def compose_film_html(board: Storyboard, art_direction: dict, shot_bodies: list[str]) -> str:
     palette = _normalize_palette(art_direction.get("palette"))
     shots_meta = [
-        {"headline": s.headline, "start": s.start, "end": s.end}
+        {"headline": s.headline, "start": s.start, "end": s.end,
+         "labels": [claim.text for claim in s.claims if claim.placement == "graphic"]}
         for s in board.scenes
     ]
     shot_fns = "\n".join(
@@ -90,7 +107,8 @@ def compose_film_html(board: Storyboard, art_direction: dict, shot_bodies: list[
 <script>
 const W = 1080, H = 1920;
 const P = {json.dumps(palette)};
-const SHOTS = {json.dumps(shots_meta)};
+const SHOTS = {inline_script_json(shots_meta)};
+const VERIFY_LABELS = {json.dumps(board.claim_verification == "verified")};
 const canvas = document.getElementById('stage');
 const ctx = canvas.getContext('2d');
 
@@ -148,7 +166,25 @@ window.seekTo = function(t) {{
   ctx.beginPath();
   ctx.rect(0, 340, W, 1170);
   ctx.clip();
-  DRAWERS[idx](ctx, localT, dur, W, H, P);
+  const fill = ctx.fillText;
+  const stroke = ctx.strokeText;
+  if (VERIFY_LABELS) {{
+    const approved = new Set(shot.labels);
+    const checked = (draw) => (text, ...args) => {{
+      if (!approved.has(String(text).trim())) throw new Error('Use only the approved graphic labels');
+      return draw.call(ctx, text, ...args);
+    }};
+    ctx.fillText = checked(fill);
+    ctx.strokeText = checked(stroke);
+  }}
+  try {{
+    DRAWERS[idx](ctx, localT, dur, W, H, P);
+  }} finally {{
+    if (VERIFY_LABELS) {{
+      ctx.fillText = fill;
+      ctx.strokeText = stroke;
+    }}
+  }}
   ctx.restore();
   drawHeader(ctx, shot.headline, localT, idx);
   ctx.restore();
@@ -169,26 +205,37 @@ def _select_piper_voice(settings, voice_name: str):
 
 
 async def make_film(settings, directory, brief, emit, style="deep_dive", citations=None,
-                    quality_mode="draft", voice_name="Lessac", reference_images=(), source_url=None):
-    api = StudioModelAPI(settings)
-    if not api.key:
+                    quality_mode="draft", voice_name="Lessac", reference_images=(), source_url=None, provider=None,
+                    search_description="", search_public=True):
+    api = provider or StudioModelAPI(settings)
+    antigravity = isinstance(api, AntigravityProvider)
+    if not antigravity and not api.key:
         raise ValueError("Configure the API key for the selected studio provider.")
     from piper import SynthesisConfig
     voice_file = _select_piper_voice(settings, voice_name)
     if not voice_file.is_file():
         raise ValueError("Local Piper voice missing. Install en_US-lessac-high in the data directory's localvoices folder.")
     directory.mkdir(parents=True, exist_ok=True)
-    passages = evidence_passages(citations or [SourceCitation(url="inline://brief", title="Production brief", claim=brief)])
-    citations = [*passages, SourceCitation(url="inline://creative", title="Creative direction", claim="Conceptual illustration.")]
-    slots = amd_requests(asyncio.get_running_loop()) if api.amd else asyncio.Semaphore(4)
-    voice_task = asyncio.create_task(asyncio.to_thread(load_piper_voice, voice_file, voice_file.stat().st_mtime_ns))
+    citations = list(citations or [SourceCitation(url="inline://brief", title="Production brief", claim=brief)])
+    slots = amd_requests(asyncio.get_running_loop()) if not antigravity and api.amd else asyncio.Semaphore(4)
+    enhanced_brief = None
+    web_sources = []
     async with httpx.AsyncClient(timeout=httpx.Timeout(120, connect=15)) as client:
-        async def generate(prompt, picture=None, max_tokens=12000, pictures=(), stage="plan", cache=True):
+        async def generate(prompt, picture=None, max_tokens=12000, pictures=(), stage="plan", cache=True, schema=None,
+                           validate=None, defer_cache=False):
             pictures = (picture,) if picture else pictures
-            models = (settings.amd_tokenlab_text_model, api.backup_text_model, api.vision_model) if api.amd else (api.text_model,)
-            picture_ids = [(str(path), path.stat().st_size, path.stat().st_mtime_ns) for path in pictures]
-            key = artifact_key("production-v3", api.label, models, prompt, picture_ids, max_tokens)
-            checkpoint = directory / "generation-cache" / f"{key}.json"
+            if antigravity:
+                prompt = skilled_prompt(stage, prompt)
+                models = (api.models, settings.antigravity_auth, settings.antigravity_cli_path)
+                picture_ids = await asyncio.to_thread(lambda: [hashlib.sha256(path.read_bytes()).hexdigest() for path in pictures])
+                key = artifact_key("antigravity-v1", models, stage, prompt, picture_ids,
+                                   schema.model_json_schema() if schema else None)
+                checkpoint = directory.parent / ".studio-state" / directory.name / "responses" / f"{key}.json"
+            else:
+                models = (settings.amd_tokenlab_text_model, api.backup_text_model, api.vision_model) if api.amd else (api.text_model,)
+                picture_ids = [(str(path), path.stat().st_size, path.stat().st_mtime_ns) for path in pictures]
+                key = artifact_key("production-v3", api.label, models, prompt, picture_ids, max_tokens)
+                checkpoint = directory / "generation-cache" / f"{key}.json"
             started = time.monotonic()
             async with slots:
                 queued = time.monotonic() - started
@@ -202,20 +249,109 @@ async def make_film(settings, directory, brief, emit, style="deep_dive", citatio
                 else:
                     cached = False
                     try:
-                        response = await api.generate(client, prompt, pictures, max_tokens)
+                        if antigravity:
+                            response = await api.generate(prompt, pictures, stage=stage, schema=schema)
+                            model = api.last_model
+                        else:
+                            response = await api.generate(client, prompt, pictures, max_tokens)
+                            model = api.vision_model if pictures else api.text_model
                     except Exception as error:
                         with (directory / "model-timing.jsonl").open("a", encoding="utf-8") as log:
                             log.write(json.dumps({"stage": stage, "elapsed_seconds": round(time.monotonic() - started, 3),
                                                   "error": type(error).__name__}) + "\n")
                         raise
-                    model = api.vision_model if pictures else api.text_model
-                    if cache:
-                        _atomic_file(checkpoint, lambda path: path.write_text(json.dumps({"model": model, "response": response}), encoding="utf-8"))
+                try:
+                    result = validate(response) if validate else response
+                except ValueError as error:
+                    with (directory / "model-timing.jsonl").open("a", encoding="utf-8") as log:
+                        log.write(json.dumps({"stage": stage, "validation_error": type(error).__name__,
+                                              "elapsed_seconds": round(time.monotonic() - started, 3)}) + "\n")
+                    raise
+
+                def save():
+                    if cache and not cached:
+                        _atomic_file(checkpoint, lambda path: path.write_text(
+                            json.dumps({"model": model, "response": response}), encoding="utf-8"))
+
+                if not defer_cache:
+                    save()
                 with (directory / "model-timing.jsonl").open("a", encoding="utf-8") as log:
                     log.write(json.dumps({"stage": stage, "model": model, "cached": cached,
                                           "queue_seconds": round(queued, 3),
-                                          "elapsed_seconds": round(time.monotonic() - started, 3)}) + "\n")
-                return response
+                                          "elapsed_seconds": round(time.monotonic() - started, 3),
+                                          **({"usage": api.last_usage,
+                                              "provider_queue_seconds": round(api.last_queue_seconds, 3)}
+                                             if antigravity and not cached else {})}) + "\n")
+                return (result, save) if defer_cache else result
+
+        if antigravity:
+            await emit("brief_editor", "Enhancing your reel brief with Antigravity.", 12)
+            inputs = {
+                "requested_style": style,
+                "submitted_brief": (search_description or (brief if not source_url else ""))[:14000],
+                "document_text": [source.content[:12000] for source in citations if source.url == "inline://uploads"],
+                "page_text": [source.content[:9000] for source in citations
+                              if source.url.startswith(("https://", "http://"))],
+            }
+            enhanced = EnhancedBrief.model_validate_json(await generate(
+                "Write a production brief for a 32-second vertical reel. Capture the audience, hook, "
+                "story angle, supporting points and payoff. Return the brief as plain text in the brief field.\n"
+                + json.dumps(inputs, ensure_ascii=False),
+                stage="brief", schema=EnhancedBrief,
+            ))
+            enhanced_brief = enhanced.brief
+            await emit("brief_editor", "Enhanced brief ready for the storyboard.", 14)
+            public_topic = search_description.strip()
+            if not public_topic and source_url and source_url.startswith(("http://", "https://")):
+                public_topic = next((source.title for source in citations if source.url == source_url), urlsplit(source_url).hostname or "")
+            if public_topic and search_public:
+                await emit("researcher", "Planning public sources from your description.", 15)
+                research = ResearchIntent.model_validate_json(await generate(
+                    "Propose up to three public web search queries for this reel topic.\n"
+                    + json.dumps({"public_topic": public_topic[:4000]}, ensure_ascii=False),
+                    stage="research", schema=ResearchIntent,
+                ))
+                queries = list(dict.fromkeys(
+                    " ".join(query.split())[:160] for query in research.queries
+                    if query.strip() and "@" not in query and "://" not in query
+                ))
+                if queries:
+                    await emit("researcher", "Searching the web for supporting sources.", 17)
+                    research_path = directory.parent / ".studio-state" / directory.name / f"research-{artifact_key(queries)}.json"
+                    if research_path.is_file() and time.time() - research_path.stat().st_mtime < 86400:
+                        web_sources = [SourceCitation.model_validate(value) for value in json.loads(research_path.read_text())]
+                    if not web_sources:
+                        research_result = await lookup_research(source_url or "", queries)
+                        web_sources = [source for source in research_result.sources
+                                       if source.url.startswith(("https://", "http://")) and (source.content or source.claim).strip()]
+                        if web_sources:
+                            payload = [{**source.model_dump(), "content": source.content} for source in web_sources]
+                            _atomic_file(research_path, lambda path: path.write_text(json.dumps(payload), encoding="utf-8"))
+                        elif research_result.status == "unavailable":
+                            await emit("researcher", "Public search was unavailable. Continuing with supplied evidence.", 19)
+                        else:
+                            await emit("researcher", "Public search returned no usable sources.", 19)
+                    if web_sources:
+                        await emit("researcher", f"Found {len(web_sources)} web sources for the storyboard.", 19)
+            elif not search_public:
+                await emit("researcher", "Public search is off for this reel.", 19)
+        passages = evidence_passages(citations)
+        if web_sources:
+            passages = [*passages[:48], *evidence_passages(web_sources)[:24]]
+        citations = [*passages, SourceCitation(url="inline://creative", title="Creative direction", claim="Conceptual illustration.")]
+
+        async def verify_scene_text(scenes, recipes, title=None):
+            checks = []
+            for index, scene in scenes:
+                recipe = recipes.get(index)
+                labels = [layer.label for layer in recipe.layers] if recipe else []
+                checks.extend(collect_claims(scene, labels, len(passages), title if index == 0 else None))
+            reviewed = await generate(
+                claim_prompt(checks, passages), max_tokens=8000, stage="claim_review", schema=ClaimReviewBatch,
+                validate=lambda response: confirm_claims(checks, passages, ClaimReviewBatch.model_validate_json(response)),
+            )
+            return [scene.model_copy(update={"claims": [claim for claim in reviewed if claim.id.startswith(f"{scene.id}:")]})
+                    for _, scene in scenes]
 
         await emit("scriptwriter", f"{api.label} is planning the story and visual direction.", 20)
         prompt = (
@@ -236,13 +372,25 @@ async def make_film(settings, directory, brief, emit, style="deep_dive", citatio
             "distinct camera distances and cause-and-effect visuals, and land on a clear payoff. "
             "Avoid production directions in speech. Ground factual claims in the supplied evidence where available. "
             "Use short sentences that sound natural read aloud. " + RECIPE_PROMPT +
-            "Brief:\n" + brief[:16000] + "\nEvidence:\n" +
+            ("Add speech_style, a brief delivery for each shot, and a score with tempo (55 to 155), instrument "
+             "(pluck, mallet, synth or bass), and one energy level from 0 to 1 per shot. " if antigravity else "") +
+            ("Enhanced creative direction:\n" + enhanced_brief + "\nOriginal request:\n" if enhanced_brief else "Brief:\n")
+            + brief[:16000] + "\nEvidence:\n" +
             json.dumps([{"index": i, "title": source.title, "locator": source.locator, "excerpt": source.claim}
                         for i, source in enumerate(passages)])
         )
-        for attempt in range(2):
+        plan_checkpoint = directory.parent / ".studio-state" / directory.name / (
+            f"plan-repair-{artifact_key(prompt, quality_mode, api.label)}.json")
+        first_attempt = 0
+        if plan_checkpoint.is_file():
+            prompt += json.loads(plan_checkpoint.read_text(encoding="utf-8"))
+            first_attempt = 1
+        claim_verification = "pending"
+        for attempt in range(first_attempt, 2):
             try:
-                plan = json.loads(await generate(prompt, max_tokens=12000, pictures=reference_images[:2]))
+                response, accept_plan = await generate(prompt, max_tokens=12000, pictures=reference_images[:2],
+                                                       schema=DirectedPlan, defer_cache=True)
+                plan = json.loads(response)
                 shots = plan["shots"]
                 if not 4 <= len(shots) <= 6:
                     raise ValueError("4 to 6 shots required")
@@ -258,6 +406,7 @@ async def make_film(settings, directory, brief, emit, style="deep_dive", citatio
                         source_refs=check_support(s, passages, len(passages), quality_mode == "strict"),
                         layout="full_bleed",
                         tone=s.get("tone", "neutral"),
+                        delivery=s.get("delivery", ""),
                     )
                     for i, s in enumerate(shots)
                 ]
@@ -275,16 +424,32 @@ async def make_film(settings, directory, brief, emit, style="deep_dive", citatio
                         check_support({**shot, "headline": f"{shot['headline']} {labels}"}, passages,
                                       len(passages), quality_mode == "strict")
                         recipes[index] = recipe
+                if quality_mode == "strict":
+                    await emit("fact_checker", "Checking narration, headlines, and graphics against the cited evidence.", 32)
+                    try:
+                        scenes = await verify_scene_text(list(enumerate(scenes)), recipes, plan["title"])
+                    except (ValueError, AntigravityError):
+                        if settings.studio_claim_review != "observe":
+                            raise
+                        await emit("fact_checker", "Claim verification remains pending for this reel.", 33)
+                    else:
+                        claim_verification = "verified"
+                accept_plan()
                 break
             except (ValueError, TypeError, KeyError) as exc:
                 if attempt:
                     raise
-                prompt += f" Correct the output: {exc}"
+                await emit("scriptwriter", "Revising the storyboard after validation.", 34)
+                correction = f" Correct the output: {exc}"
+                _atomic_file(plan_checkpoint, lambda path: path.write_text(json.dumps(correction), encoding="utf-8"))
+                prompt += correction
         board = Storyboard(title=plan["title"], style=style, voice=voice_name, duration=32, scenes=scenes,
-                           sources=citations, speech_style="Conversational documentary", directed_motion=True)
+                           sources=citations, speech_style=plan.get("speech_style", "Conversational documentary"),
+                           score=plan.get("score"), score_version=4, directed_motion=True,
+                           claim_verification=claim_verification)
 
         await emit("voice_studio", f"Recording locally with Piper ({voice_name}).", 40)
-        voice = await voice_task
+        voice = await asyncio.to_thread(load_piper_voice, voice_file, voice_file.stat().st_mtime_ns)
         base_scale = VOICE_CADENCE.get(voice_name, 1.0)
         cadence_offsets = [0.98, 1.01, 0.99, 1.04, 0.97, 1.02]
         word_timings = {}
@@ -292,16 +457,25 @@ async def make_film(settings, directory, brief, emit, style="deep_dive", citatio
 
         async def speak(idx, line, *_):
             scale = base_scale * cadence_offsets[idx % len(cadence_offsets)]
+            direction = {}
+            if antigravity:
+                scene = board.scenes[idx]
+                pace, duration_variation, timbre_variation = VOICE_PROSODY[scene.tone]
+                scale *= pace
+                if re.search(r"\b(pause|deliberate|give it space)\b", scene.delivery, re.I):
+                    scale *= 1.045
+                direction = {"noise_w_scale": duration_variation, "noise_scale": timbre_variation}
 
             def synthesize():
-                key = artifact_key("piper-v1", voice_file.name, voice_file.stat().st_mtime_ns, scale, line)
+                key = artifact_key("piper-v2", voice_file.name, voice_file.stat().st_mtime_ns, scale, line, direction)
                 wave_path = directory / "generation-cache" / f"{key}.wav"
                 timing_path = wave_path.with_suffix(".json")
                 if wave_path.is_file() and timing_path.is_file():
                     return wave_path.read_bytes(), json.loads(timing_path.read_text(encoding="utf-8"))
                 buf = io.BytesIO()
                 with wave.open(buf, "wb") as wav:
-                    alignments = voice.synthesize_wav(line, wav, syn_config=SynthesisConfig(length_scale=scale), include_alignments=True)
+                    config = SynthesisConfig(length_scale=scale, **direction)
+                    alignments = voice.synthesize_wav(line, wav, syn_config=config, include_alignments=True)
                     timings = piper_word_timings(alignments, wav.getframerate())
                 payload = buf.getvalue()
                 _atomic_file(wave_path, lambda path: path.write_bytes(payload))
@@ -335,7 +509,10 @@ async def make_film(settings, directory, brief, emit, style="deep_dive", citatio
                 if all(ref < len(passages) for ref in scene.source_refs):
                     check_support({"headline": scene.headline, "narration": line, "source_refs": scene.source_refs},
                                   passages, len(passages), False)
-                board.scenes[error.index] = scene.model_copy(update={"narration": line})
+                revised_scene = scene.model_copy(update={"narration": line})
+                if board.claim_verification == "verified" and line != scene.narration:
+                    revised_scene, = await verify_scene_text([(error.index, revised_scene)], recipes, board.title)
+                board.scenes[error.index] = revised_scene
         board, audio = await asyncio.to_thread(align_audio_timeline, board, audio, directory)
         used = sorted({ref for scene in board.scenes for ref in scene.source_refs})
         compact = {ref: index for index, ref in enumerate(used)}
@@ -372,36 +549,78 @@ async def make_film(settings, directory, brief, emit, style="deep_dive", citatio
                 f"keep the recurring subject recognizable from one cut to the next. Direct attention with motion "
                 f"that explains the action. "
                 f"Leave a brief hold after the reveal. Do NOT redraw the headline or background fill."
+                + (f" Draw text only from these verified graphic labels: "
+                   f"{json.dumps([claim.text for claim in scene.claims if claim.placement == 'graphic'])}."
+                   if board.claim_verification == "verified" else "")
                 + (f"\nFix this issue: {extra_note}" if extra_note else "")
             )
             if index in recipes and not extra_note:
                 body = recipe_body(recipes[index], recipes.get(index - 1))
             else:
-                body = await generate(shot_prompt, max_tokens=12000, stage=f"motion_{index + 1}")
+                body = None
+                if antigravity and index in recipes:
+                    allowed = {claim.text for claim in scene.claims if claim.placement == "graphic"}
+
+                    def valid_repair(response):
+                        patch = MotionRecipe.model_validate_json(response)
+                        if not any(layer.motion != "still" for layer in patch.layers):
+                            raise ValueError("The revised recipe must have visible motion.")
+                        if board.claim_verification == "verified" and any(
+                            layer.label.strip() and layer.label.strip() not in allowed for layer in patch.layers
+                        ):
+                            raise ValueError("The revised recipe changed the approved labels.")
+                        return patch
+
+                    repair_payload = {
+                        "required_action": scene.visual_prompt,
+                        "defect": extra_note,
+                        "current_recipe": recipes[index].model_dump(),
+                        "palette": palette,
+                        "subject_continuity": continuity,
+                    }
+                    try:
+                        patch = await generate(
+                            "Repair the supplied vector recipe for this shot. Keep the established subject, timing, "
+                            "and label wording. Change the layers needed to address the defect.\n"
+                            + RECIPE_PROMPT + json.dumps(repair_payload, ensure_ascii=False),
+                            max_tokens=4000, stage=f"motion_patch_{index + 1}", schema=MotionRecipe, validate=valid_repair,
+                        )
+                        recipes[index] = patch
+                        body = recipe_body(patch, recipes.get(index - 1))
+                    except ValueError:
+                        pass
+                if body is None:
+                    body = await generate(shot_prompt, max_tokens=12000, stage=f"motion_{index + 1}")
             if not extra_note:
                 finished_shots += 1
                 await emit("motion_coder", f"Animated {finished_shots} of {len(board.scenes)} shots.",
                            55 + 18 * finished_shots / len(board.scenes))
             return body
 
-        async def draw_shots(indices, note=""):
+        async def draw_shots(indices, note="", repairs=None):
             tasks = []
             try:
                 async with asyncio.TaskGroup() as group:
                     for index in indices:
-                        tasks.append(group.create_task(generate_shot(index, board.scenes[index], note)))
+                        tasks.append(group.create_task(generate_shot(index, board.scenes[index], (repairs or {}).get(index, note))))
             except ExceptionGroup as errors:
                 raise errors.exceptions[0] from errors
             return [task.result() for task in tasks]
 
         shot_bodies = await draw_shots(range(len(board.scenes)))
         times = director_review_times(board, include_cuts=True)
+        visual_verified = False
         await emit("vision_director", "Checking motion and scene transitions.", 78)
 
         async def review_sheet(prompt, sheets):
             for attempt in range(2):
                 try:
-                    return json.loads(await generate(prompt, pictures=sheets, max_tokens=2400, stage="visual_review", cache=False))
+                    return json.loads(await generate(prompt, pictures=sheets, max_tokens=2400, stage="visual_review",
+                                                     cache=antigravity, schema=DirectedReview))
+                except AntigravityError as error:
+                    if attempt or error.category not in {"timeout", "transient"}:
+                        raise
+                    await emit("vision_director", "Retrying visual review after a temporary Antigravity failure.", 79)
                 except (TimeoutError, RuntimeError, ValueError):
                     if attempt:
                         raise
@@ -422,27 +641,42 @@ async def make_film(settings, directory, brief, emit, style="deep_dive", citatio
             if attempt:
                 await emit("vision_director", "Checking revised motion and continuity.", 84 + attempt * 3)
             sheets = await asyncio.to_thread(review_sheets, directory / "audit", times)
+            diagnostics = await asyncio.to_thread(motion_diagnostics, board, directory, times)
             review = await review_sheet(
                     f"Inspect these contact sheets against the supplied story. They show {len(times)} "
                     f"sampled frames at timestamps {times} (trailing dark cells without a timestamp are grid padding, "
                     "not blank frames; multiple timestamps within the same shot's [start, end] range naturally share "
                     "that shot's headline). Return JSON with usable (boolean), issues (short string), and optional "
-                    "bad_shots (array of 0-based shot indices that need redrawing, required when usable is false). "
+                    "defects (array of objects with shot_id and concrete local repair, required when usable is false). "
                     "Fail unreadable/cropped/overlapped "
                     "headlines, blank sampled frames, unrelated subject or static shots. Check visual continuity "
-                    "across cuts and ensure depicted actions match the narration. " +
-                    json.dumps([scene.model_dump(include={"start", "end", "headline", "narration", "visual_prompt"})
+                    "across cuts and ensure depicted actions match the narration. Use frame-change diagnostics "
+                    "as a cue to examine a shot, including whether a still moment is an intentional hold. "
+                    + json.dumps({"frame_diagnostics": diagnostics}) + "\n" +
+                    json.dumps([scene.model_dump(include={"id", "start", "end", "headline", "narration", "visual_prompt"})
                                 for scene in board.scenes]), sheets)
             (directory / "visual-review.json").write_text(json.dumps(review, indent=2))
             if review.get("usable") is True:
+                visual_verified = True
+                break
+            if quality_mode == "draft":
                 break
             bad_indices = sorted({i for i in review.get("bad_shots", []) or []
                                   if type(i) is int and 0 <= i < len(board.scenes)})
+            by_id = {scene.id: index for index, scene in enumerate(board.scenes)}
+            repairs = {}
+            for defect in review.get("defects", []):
+                index = by_id.get(defect["shot_id"])
+                if index is not None:
+                    previous = repairs.get(index, "")
+                    repairs[index] = f"{previous} {defect['repair']}".strip()[:800]
+            if repairs:
+                bad_indices = sorted(repairs)
             note = str(review.get("issues") or "The reviewer rejected the animation.")[:800]
             if attempt == 2 or not bad_indices:
                 raise ValueError(note)
             await emit("motion_coder", f"Redrawing {len(bad_indices)} shots flagged during visual review.", 83 + attempt * 3)
-            regenerated = await draw_shots(bad_indices, f"Review pass {attempt + 1}: {note}")
+            regenerated = await draw_shots(bad_indices, f"Review pass {attempt + 1}: {note}", repairs)
             for i, body in zip(bad_indices, regenerated, strict=True):
                 shot_bodies[i] = body
         (directory / "motion.txt").write_text(html)
@@ -453,13 +687,14 @@ async def make_film(settings, directory, brief, emit, style="deep_dive", citatio
     await emit("renderer", "Assembling the browser reel.", 95)
     return prepare_reel(
         html, board, [asset], audio, directory, quality_mode,
-        review_label=f"{api.label}-reviewed animation",
+        review_label=(f"{api.label}-reviewed animation" if visual_verified else "Draft · visual issues flagged"),
         production_provider=api.label, production_models=api.used_models, source_url=source_url,
+        enhanced_brief=enhanced_brief,
     )
 
 
 async def review_export(settings, directory, api=None):
-    api = api or StudioModelAPI(settings)
+    api = api or (AntigravityProvider(settings) if settings.effective_studio_provider == "antigravity" else StudioModelAPI(settings))
     storyboard = directory / "storyboard.json"
     timing = ""
     if storyboard.is_file():
@@ -467,15 +702,20 @@ async def review_export(settings, directory, api=None):
         samples = director_review_times(board)
         locations = [next(i for i, scene in enumerate(board.scenes, 1) if time < scene.end) for time in samples]
         timing = f" Samples in reading order: {list(zip(samples, locations, strict=True))}, as (seconds, shot number)."
-    async with httpx.AsyncClient(timeout=httpx.Timeout(100, connect=15)) as client:
-        response = await api.generate(client,
+    prompt = (
             "Inspect these encoded frames at phone size (3-column grid of sampled timestamps; any trailing dark "
             "cells after the last sample are grid padding, not blank frames). A heading stays visible within its shot. "
             "The same caption may appear in multiple samples when the line is still being spoken. Only flag duplicated "
             "text when it appears twice within one frame. Check composition, contrast, "
             "caption legibility, subject continuity and clarity. Return JSON with usable (boolean), "
-            "strengths (string), issues (string)." + timing,
-            (directory / "audit/contact-sheet.png",), max_tokens=2000)
+            "strengths (string), issues (string)." + timing
+    )
+    pictures = (directory / "audit/contact-sheet.png",)
+    if isinstance(api, AntigravityProvider):
+        response = await api.generate(skilled_prompt("export_review", prompt), pictures, stage="export_review", schema=DirectedReview)
+    else:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(100, connect=15)) as client:
+            response = await api.generate(client, prompt, pictures, max_tokens=2000)
     review = json.loads(response)
     if not isinstance(review.get("usable"), bool) or not isinstance(review.get("issues"), str):
         raise ValueError(f"{api.label} returned an invalid final review")

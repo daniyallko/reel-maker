@@ -15,6 +15,8 @@ BASE = "http://127.0.0.1:8000"
 
 
 def main():
+    if os.environ.get("STUDIO_LIVE") != "1":
+        raise SystemExit("Set STUDIO_LIVE=1 to opt into a model-backed smoke test.")
     topic = os.environ.get("STUDIO_TEST_TOPIC", "").strip()
     style = os.environ.get("STUDIO_STYLE", "tech_launch")
     quality_mode = os.environ.get("STUDIO_QUALITY_MODE", "strict")
@@ -46,7 +48,8 @@ def main():
                 assert snapshot["source_url"] == expected_url, (snapshot["source_url"], expected_url)
                 output = snapshot["output"]
                 assert 30 <= output["duration"] <= 40
-                minimum_scenes = 6 if topic else 4
+                directed = output.get("production_provider") in {"Antigravity CLI", "AMD TokenLab", "Kimi"}
+                minimum_scenes = 6 if topic and not directed else 4
                 assert minimum_scenes <= len(output["scenes"]) <= 8, len(output["scenes"])
                 assert output["sources"]
                 assert all(scene["source_refs"] for scene in output["scenes"])
@@ -57,7 +60,11 @@ def main():
                     for template_copy in ("behind the landing page", "the story behind the page", "the takeaway is simple"):
                         assert template_copy not in script, template_copy
                 scores = output.get("critique_scores", {})
-                if snapshot["quality_mode"] == "strict":
+                if directed:
+                    assert output["html_url"] and output["review_label"]
+                    if snapshot["quality_mode"] == "strict":
+                        assert output.get("claim_verification") == "verified"
+                elif snapshot["quality_mode"] == "strict":
                     assert len(scores) == 6 and set(scores) == REQUIRED_CRITERIA, scores
                     assert min(scores.values()) >= 8, scores
                 elif scores:
@@ -68,11 +75,15 @@ def main():
                 project_dir = Path(__file__).resolve().parents[1] / "data" / project_id
                 contact = project_dir / "audit" / "contact-sheet.png"
                 assert contact.exists()
-                qa = verify_studio_video(project_dir / "output" / "trailer.mp4")
-                assert qa.valid, qa.errors
-                archive = client.get(f"{BASE}/api/studio/projects/{project_id}/download")
-                assert archive.status_code == 200
-                assert archive.content[:2] == b"PK"
+                if output.get("html_url"):
+                    frame = client.get(f"{BASE}/api/studio/projects/{project_id}/frame")
+                    assert frame.status_code == 200 and "seekTo" in frame.text
+                else:
+                    qa = verify_studio_video(project_dir / "output" / "trailer.mp4")
+                    assert qa.valid, qa.errors
+                    archive = client.get(f"{BASE}/api/studio/projects/{project_id}/download")
+                    assert archive.status_code == 200
+                    assert archive.content[:2] == b"PK"
                 print({
                     "status": "passed",
                     "project_id": project_id,

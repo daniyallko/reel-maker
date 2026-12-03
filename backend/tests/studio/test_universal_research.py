@@ -185,7 +185,9 @@ async def test_url_research_plans_from_original_brief_and_merges_uploaded_eviden
     monkeypatch.setattr("app.studio.graph.harvest", fake_harvest)
     monkeypatch.setattr("app.studio.graph.research_queries", fake_queries)
     harvested, report = await research_bundle(Provider(), bundle, bundle.source_url, tmp_path)
-    assert planned_from == [bundle]
+    assert len(planned_from) == 1
+    assert planned_from[0].dom_copy == bundle.source_url
+    assert not planned_from[0].citations
     assert "Acme robots inspect hulls" in harvested.dom_copy
     assert "Uploaded robot notes" in harvested.dom_copy
     assert {source.url for source in report.sources} == {

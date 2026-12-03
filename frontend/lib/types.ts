@@ -1,7 +1,7 @@
 export type AssetKind = "photo" | "video";
 export type AssetStatus = "pending" | "kept" | "rejected";
 export type Genre = "action" | "indie" | "comedy" | "scifi";
-export type ProjectStatus = "queued" | "running" | "complete" | "failed";
+export type ProjectStatus = "queued" | "running" | "complete" | "failed" | "cancelled";
 
 export interface CuratedAsset {
   id: string;
@@ -70,7 +70,7 @@ export interface AgentStatusEvent<TOutput = PressKitOutput, TAsset = CuratedAsse
   id: number;
   project_id: string;
   agent: string;
-  status: "pending" | "running" | "complete" | "failed";
+  status: "pending" | "running" | "complete" | "failed" | "cancelled";
   message: string;
   progress: number;
   timestamp: number;
@@ -110,6 +110,7 @@ export interface StoryScene {
   narration: string;
   visual_prompt: string;
   source_refs: number[];
+  claims?: VerifiedClaim[];
   visual_type?: "screenshot" | "source_image" | "generated_art" | "kinetic_type" | "diagram" | "data";
   layout?: "hero" | "split" | "bento" | "full_bleed";
   camera?: "push_in" | "pull_out" | "pan_left" | "pan_right" | "static";
@@ -127,7 +128,19 @@ export interface SourceCitation {
   claim: string;
 }
 
+export type ClaimVerification = "verified" | "pending" | "legacy_review";
+
+export interface VerifiedClaim {
+  id: string;
+  placement: "title" | "headline" | "narration" | "graphic";
+  text: string;
+  status: "supported" | "contradicted" | "insufficient" | "nonfactual";
+  evidence?: SourceCitation | null;
+  reason: string;
+}
+
 export interface StudioOutput {
+  enhanced_brief?: string | null;
   html_url?: string | null;
   title: string;
   trailer_url: string;
@@ -143,6 +156,7 @@ export interface StudioOutput {
   voice: string;
   quality_mode?: "strict" | "draft";
   review_label?: string | null;
+  claim_verification?: ClaimVerification;
   narration_voice?: string | null;
   production_provider?: string | null;
   production_models?: string[];
@@ -167,18 +181,35 @@ export interface ReelNote {
   id: string;
   frame: number;
   text: string;
+  status?: "open" | "resolved";
 }
 
 export interface ReelEditorData {
+  can_edit?: boolean;
   design: ReelDesign;
   revision: number;
+  motion_revision?: string | null;
+  motion_history?: (string | null)[];
+  claim_verification?: ClaimVerification;
   notes: ReelNote[];
+  undo?: ReelDesign[];
+  redo?: ReelDesign[];
   captions: { id: number; start: number; end: number; text: string; estimated: boolean; source_offset: number }[];
   clips: (ReelClip & { offset: number })[];
   source_clips: ReelClip[];
   total_frames: number;
   audio_url: string;
   stills: ReelStill[];
+}
+
+export interface SceneDraft {
+  id: string;
+  note_id: string;
+  shot: number;
+  base_revision: number;
+  status: "drafting" | "ready" | "rejected" | "failed" | "applied" | "restored";
+  review: string;
+  applied_motion?: string | null;
 }
 
 export interface ReelExport {
@@ -191,6 +222,7 @@ export interface ReelExport {
 export interface StudioProjectSnapshot {
   id: string;
   can_resume?: boolean;
+  can_cancel?: boolean;
   status: ProjectStatus;
   source_url: string;
   source_title?: string;

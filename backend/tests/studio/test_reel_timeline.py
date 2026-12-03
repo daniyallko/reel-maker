@@ -1,4 +1,5 @@
 import math
+import wave
 from types import SimpleNamespace
 
 import numpy as np
@@ -7,7 +8,8 @@ import pytest
 from app.studio.providers import mock_storyboard
 from app.studio.motion_recipes import MotionRecipe, match_cut_offsets, recipe_body
 from app.studio.reel_accuracy import check_support, evidence_passages, piper_word_timings
-from app.studio.reel_timeline import FPS, ReelDesign, _score, map_captions, resolve_clips, source_clips
+from app.media.probe import media_duration
+from app.studio.reel_timeline import FPS, ReelDesign, _score, browser_audio, map_captions, resolve_clips, source_clips
 from app.studio.schemas import SourceCitation
 
 
@@ -38,6 +40,20 @@ def test_score_changes_with_variation_and_reuses_same_seed(tmp_path):
     assert len(list((tmp_path / "audio").glob("score-*.wav"))) == 2
     assert not np.allclose(original, alternate)
     assert np.allclose(original, original_again, atol=4e-5)
+
+
+def test_browser_audio_is_seekable_and_preserves_the_mix_duration(tmp_path):
+    master = tmp_path / "mix-fixture.wav"
+    signal = (8000 * np.sin(np.arange(36_000) * 440 * 2 * np.pi / 24_000)).astype("<i2")
+    with wave.open(str(master), "wb") as wav:
+        wav.setparams((2, 2, 24_000, 0, "NONE", "not compressed"))
+        wav.writeframes(np.column_stack((signal, signal)).tobytes())
+    compressed = browser_audio(master)
+    payload = compressed.read_bytes()
+    assert payload.index(b"moov") < payload.index(b"mdat")
+    assert len(payload) < master.stat().st_size / 3
+    assert media_duration(compressed) == pytest.approx(1.5, abs=1 / FPS)
+    assert browser_audio(master) == compressed
 
 
 def test_strict_claim_requires_a_quote_and_matching_unit():

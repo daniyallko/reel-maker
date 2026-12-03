@@ -36,6 +36,7 @@ unslop/
 # Tooling
 .superpowers/
 .playwright/
+.wrangler/
 test-results/
 playwright-report/
 coverage/

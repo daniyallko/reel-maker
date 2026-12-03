@@ -21,8 +21,11 @@ def evidence_passages(sources):
             clean = " ".join(section.split())
             if clean:
                 for offset in range(0, len(clean), 360):
+                    locator = f"Passage at character {position + offset + 1}"
+                    if source.locator:
+                        locator = f"{source.locator}, {locator.lower()}"
                     passages.append(source.model_copy(update={"claim": clean[offset:offset + 360], "content": "",
-                        "locator": f"Passage at character {position + 1}"}))
+                        "locator": locator}))
             if len(passages) >= 72:
                 break
         if len(passages) >= 72:

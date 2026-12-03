@@ -6,22 +6,36 @@ import shutil
 import time
 import uuid
 import zipfile
+from contextlib import nullcontext
 from dataclasses import dataclass, field
+from functools import lru_cache
 from pathlib import Path
 
 from app.config import Settings
 from app.events import EventBus
 from app.schemas import ProjectStatus
+from app.studio.generation_queue import GenerationQueue, LEASE_SECONDS
 from app.studio.graph import build_studio_graph
+from app.studio.antigravity import AntigravityProvider
 from app.studio.html_reel import has_motion
 from app.studio.reel_timeline import _atomic_file
 from app.studio.providers import GeminiStudioProvider, MockStudioProvider
 from app.studio.renderer import SAMPLE_OUTPUT, MotionRenderer
-from app.studio.schemas import SourceBundle, SourceCitation, StudioAsset, StudioOutput, StudioProjectSnapshot
+from app.studio.schemas import HarvestResult, SourceBundle, SourceCitation, StudioAsset, StudioOutput, StudioProjectSnapshot
 from app.studio.sources import ingest_text, ingest_uploads
 from app.studio.urls import validate_public_url
 from app.studio.vision import VisionDirector, director_review_times
 from app.studio.vision_providers import build_vision_router
+
+
+@lru_cache(maxsize=8)
+def _queue_at(path: Path) -> GenerationQueue:
+    return GenerationQueue(path)
+
+
+@lru_cache(maxsize=8)
+def _job_lane(loop, capacity):
+    return asyncio.Semaphore(capacity)
 
 
 def _image_manifest(assets: list[StudioAsset]) -> str:
@@ -58,11 +72,15 @@ class StudioJob:
     error: str | None = None
     task: asyncio.Task | None = None
     resumable: bool = False
+    ai_provider: str = ""
+    ai_models: tuple[str, ...] = ()
 
     def snapshot(self) -> StudioProjectSnapshot:
         return StudioProjectSnapshot(
             id=self.id,
-            can_resume=self.resumable and self.status == ProjectStatus.FAILED,
+            can_resume=self.resumable and self.status in {ProjectStatus.FAILED, ProjectStatus.CANCELLED},
+            can_cancel=self.task is not None and not self.task.done()
+            and self.status in {ProjectStatus.QUEUED, ProjectStatus.RUNNING},
             status=self.status,
             source_url=self.source_url,
             source_title=self.source_title or self.source_url,
@@ -96,13 +114,38 @@ class StudioJobManager:
     def _request_path(self, project_id: str) -> Path:
         return self.settings.data_dir / ".studio-state" / f"{project_id}.json"
 
+    def _events(self, project_id: str, *, terminal=False) -> EventBus:
+        return EventBus(project_id, self.settings.data_dir / ".studio-state" / "events.sqlite3", terminal=terminal)
+
+    def _queue(self) -> GenerationQueue:
+        return _queue_at(self.settings.data_dir / ".studio-state" / "generation.sqlite3")
+
+    async def _capture_source(self, job: StudioJob, checkpoint: bool) -> HarvestResult:
+        from app.studio.harvest import harvest
+
+        path = self._request_path(job.id).parent / job.id / "capture.json"
+        if checkpoint and path.is_file():
+            result = HarvestResult.model_validate_json(path.read_text(encoding="utf-8"))
+            if all(item.is_file() for item in [*result.screenshots, *(asset.local_path for asset in result.assets)]):
+                return result
+        result = await harvest(job.source_url, job.directory, record_scroll=False)
+        if checkpoint:
+            payload = result.model_dump(mode="json")
+            payload["assets"] = [
+                {**asset.model_dump(mode="json"), "local_path": str(asset.local_path)} for asset in result.assets
+            ]
+            payload["screenshots"] = [str(picture) for picture in result.screenshots]
+            _atomic_file(path, lambda pending: pending.write_text(json.dumps(payload), encoding="utf-8"))
+        return result
+
     def _save_request(self, job: StudioJob) -> None:
         if not job.resumable:
             return
         bundle = job.source_bundle
         request = {"source_url": job.source_url, "source_title": job.source_title, "style": job.style,
                    "voice": job.voice, "quality_mode": job.quality_mode, "created_at": job.created_at,
-                   "error": job.error}
+                   "error": job.error, "status": job.status.value,
+                   "ai_provider": job.ai_provider, "ai_models": job.ai_models}
         if bundle:
             request["bundle"] = {
                 **bundle.model_dump(mode="json"),
@@ -125,24 +168,107 @@ class StudioJobManager:
                 asset["local_path"] = directory / asset["local_path"]
             bundle = SourceBundle.model_validate(bundle)
         reason = request.pop("error") or "Generation was interrupted. Resume to reuse completed work."
-        return StudioJob(id=project_id, directory=directory, events=EventBus(project_id), status=ProjectStatus.FAILED,
+        status = ProjectStatus.CANCELLED if request.pop("status", None) == "cancelled" else ProjectStatus.FAILED
+        request["ai_models"] = tuple(request.get("ai_models") or ())
+        return StudioJob(id=project_id, directory=directory, events=self._events(project_id), status=status,
                          source_bundle=bundle, assets=bundle.assets.copy() if bundle else [], error=reason,
                          resumable=True, **request)
 
-    def resume(self, project_id: str) -> StudioProjectSnapshot:
+    def resume(self, project_id: str, *, as_draft=False) -> StudioProjectSnapshot:
         job = self.get(project_id)
-        if not job.resumable or job.status != ProjectStatus.FAILED:
+        if not job.resumable or job.status not in {ProjectStatus.FAILED, ProjectStatus.CANCELLED}:
             raise ValueError("This project cannot be resumed.")
+        if as_draft:
+            job.quality_mode = "draft"
         job.error = None
-        job.events = EventBus(project_id)
+        job.events = self._events(project_id)
         self._start(job, False)
         return job.snapshot()
 
-    def _start(self, job: StudioJob, sample: bool):
+    async def cancel(self, project_id: str) -> StudioProjectSnapshot:
+        job = self.get(project_id)
+        if job.status not in {ProjectStatus.QUEUED, ProjectStatus.RUNNING} or job.task is None or job.task.done():
+            raise ValueError("This project has no running generation to cancel.")
+        job.status = ProjectStatus.CANCELLED
+        job.error = "Generation cancelled."
+        job.task.cancel()
+        try:
+            await job.task
+        except asyncio.CancelledError:
+            pass
+        if job.resumable:
+            self._queue().finish(job.id, None, "cancelled")
         self._save_request(job)
+        await job.events.emit("pipeline", "cancelled", job.error, 100, can_resume=job.resumable)
+        await job.events.close()
+        return job.snapshot()
+
+    def _start(self, job: StudioJob, sample: bool):
+        if not job.ai_provider:
+            job.ai_provider = self.settings.effective_studio_provider
+            if job.ai_provider == "antigravity":
+                job.ai_models = AntigravityProvider(self.settings).models
+        if job.resumable and not self._queue().enqueue(job.id):
+            raise ValueError("This project is already queued or running.")
         job.status = ProjectStatus.QUEUED
+        self._save_request(job)
+        self._schedule(job, sample)
+
+    def _schedule(self, job, sample=False):
         self.jobs[job.id] = job
-        job.task = asyncio.create_task(self._run(job, sample), name=f"link2reel-{job.id}")
+        work = self._run(job, sample) if sample else self._run_queued(job)
+        job.task = asyncio.create_task(work, name=f"link2reel-{job.id}")
+
+    async def _run_queued(self, job):
+        async with _job_lane(asyncio.get_running_loop(), self.settings.studio_active_generations):
+            queue = self._queue()
+            lease = uuid.uuid4().hex
+            wait = queue.claim(job.id, lease)
+            if wait is None:
+                return
+            running = asyncio.current_task()
+
+            async def heartbeat():
+                while True:
+                    await asyncio.sleep(LEASE_SECONDS / 3)
+                    if not queue.extend(job.id, lease):
+                        running.cancel()
+                        return
+
+            renew = asyncio.create_task(heartbeat())
+            try:
+                await job.events.emit("scheduler", "running", "Generation started.", 0, queue_seconds=round(wait, 3))
+                await self._run(job, False)
+            finally:
+                renew.cancel()
+                await asyncio.gather(renew, return_exceptions=True)
+                if job.status in {ProjectStatus.COMPLETE, ProjectStatus.FAILED, ProjectStatus.CANCELLED}:
+                    queue.finish(job.id, lease, job.status.value)
+
+    async def recover_pending(self):
+        queue = self._queue()
+        while True:
+            for project_id in queue.recoverable():
+                current = self.jobs.get(project_id)
+                if current and current.task and not current.task.done():
+                    continue
+                try:
+                    self._restore(project_id)
+                except (LookupError, OSError, ValueError):
+                    lease = uuid.uuid4().hex
+                    if queue.claim(project_id, lease) is not None:
+                        queue.finish(project_id, lease, "failed")
+                    continue
+                job = self.jobs[project_id]
+                if job.status == ProjectStatus.COMPLETE:
+                    lease = uuid.uuid4().hex
+                    if queue.claim(project_id, lease) is not None:
+                        queue.finish(project_id, lease, "complete")
+                    continue
+                job.error = None
+                job.status = ProjectStatus.QUEUED
+                self._schedule(job)
+            await asyncio.sleep(10)
 
     def _restore(self, project_id: str) -> None:
         directory = self.settings.data_dir / project_id
@@ -152,7 +278,7 @@ class StudioJobManager:
             return
         output = StudioOutput.model_validate_json(output_path.read_text())
         if not output.html_url and has_motion(directory):
-            output = output.model_copy(update={"html_url": f"/project/{project_id}/play"})
+            output = output.model_copy(update={"html_url": f"/project/play/?id={project_id}"})
         source_url = output.source_url or (output.sources[0].url if output.sources else "")
         job = StudioJob(
             id=project_id,
@@ -162,7 +288,7 @@ class StudioJobManager:
             directory=directory,
             source_title=output.title,
             quality_mode=output.quality_mode,
-            events=EventBus(project_id),
+            events=self._events(project_id, terminal=True),
             status=ProjectStatus.COMPLETE,
             output=output,
         )
@@ -181,19 +307,32 @@ class StudioJobManager:
             directory=directory,
             source_title="Mohd Daniyal — Production AI in Motion" if sample else source_url,
             quality_mode=quality_mode,
-            events=EventBus(project_id),
-            resumable=not sample and bool(self.settings.amd_tokenlab_api_key or self.settings.kimi_only),
+            events=self._events(project_id),
+            resumable=not sample,
         )
         logging.getLogger(__name__).info("Creating LINK2REEL project %s for %s", project_id, source_url)
         self._start(job, sample)
         return job.snapshot()
 
-    async def create_input(self, source: str, style: str, voice: str, files: list[tuple[str, str, bytes]], quality_mode: str = "strict") -> StudioProjectSnapshot:
-        source = source.strip()
+    async def create_input(self, source: str, style: str, voice: str, files: list[tuple[str, str, bytes]],
+                           quality_mode: str = "strict", *, search_public=True) -> StudioProjectSnapshot:
         project_id = self.new_id()
         directory = self.settings.data_dir / project_id
         directory.mkdir(parents=True, exist_ok=False)
-        uploaded_text, uploaded_assets, image_paths = ingest_uploads(files, directory)
+        try:
+            return await self._create_input(project_id, directory, source.strip(), style, voice, files, quality_mode,
+                                            search_public)
+        except (Exception, asyncio.CancelledError):
+            await asyncio.to_thread(shutil.rmtree, directory, True)
+            raise
+
+    async def _create_input(self, project_id, directory, source, style, voice, files, quality_mode, search_public):
+        parsing = asyncio.create_task(asyncio.to_thread(ingest_uploads, files, directory))
+        try:
+            uploaded_text, uploaded_assets, image_paths = await asyncio.shield(parsing)
+        except asyncio.CancelledError:
+            await asyncio.gather(parsing, return_exceptions=True)
+            raise
         is_url = source.lower().startswith(("http://", "https://"))
         if is_url:
             source_url = await validate_public_url(source)
@@ -219,16 +358,18 @@ class StudioJobManager:
             bundle = bundle.model_copy(update={
                 "kind": "mixed" if files else "text",
                 "dom_copy": combined,
+                "user_description": source,
                 "assets": uploaded_assets,
                 "image_paths": image_paths,
                 "citations": citations,
             })
-        if self.settings.amd_tokenlab_api_key or self.settings.kimi_only:
+        if self.settings.effective_studio_provider in {"amd", "kimi", "antigravity"}:
             bundle.citations = [
                 citation.model_copy(update={"content": uploaded_text if citation.url == "inline://uploads"
                                              else (source or uploaded_text) if citation.url == "inline://text" else ""})
                 for citation in bundle.citations
             ]
+        bundle.search_public = search_public
         job = StudioJob(
             id=project_id,
             source_url=bundle.source_url,
@@ -238,8 +379,8 @@ class StudioJobManager:
             style=style,
             voice=voice,
             directory=directory,
-            events=EventBus(project_id),
-            resumable=bool(self.settings.amd_tokenlab_api_key or self.settings.kimi_only),
+            events=self._events(project_id),
+            resumable=True,
         )
         logging.getLogger(__name__).info("Creating LINK2REEL project %s for %s", project_id, bundle.source_url)
         self._start(job, False)
@@ -248,13 +389,15 @@ class StudioJobManager:
     async def _run(self, job: StudioJob, sample: bool) -> None:
         job.status = ProjectStatus.RUNNING
         started = time.monotonic()
+        event_offset = len(job.events.events)
+        selected = job.ai_provider or self.settings.effective_studio_provider
         try:
             if sample and (SAMPLE_OUTPUT / "sample.json").exists():
                 output = await self._replay_sample(job)
-            elif (self.settings.amd_tokenlab_api_key or self.settings.kimi_only) and not sample:
+            elif selected in {"amd", "kimi", "antigravity"} and not sample:
                 from app.studio.kimi_only import make_film
                 bundle = job.source_bundle
-                if not self.settings.amd_tokenlab_api_key and (not bundle or not bundle.dom_copy or bundle.kind != "text"):
+                if selected == "kimi" and (not bundle or not bundle.dom_copy or bundle.kind != "text"):
                     raise ValueError("Kimi-only mode currently accepts a text brief.")
                 brief = bundle.dom_copy if bundle else ""
                 citations = list(bundle.citations) if bundle else []
@@ -262,9 +405,8 @@ class StudioJobManager:
                 if bundle:
                     job.assets = bundle.assets.copy()
                 if job.source_url.startswith(("https://", "http://")):
-                    from app.studio.harvest import harvest
                     await job.events.emit("harvester", "running", "Capturing source text and design references.", 10)
-                    captured = await harvest(job.source_url, job.directory, record_scroll=False)
+                    captured = await self._capture_source(job, checkpoint=selected == "antigravity")
                     brief = "\n\n".join(filter(None, [brief[:8000], f"{captured.title}\n{captured.dom_copy[:9500]}"]))
                     citations.append(SourceCitation(
                         url=captured.source_url, title=captured.title or captured.source_url,
@@ -275,10 +417,25 @@ class StudioJobManager:
                     job.assets.extend(captured.assets)
                 async def progress(stage, message, value):
                     await job.events.emit(stage, "running", message, value)
-                output = await make_film(
-                    self.settings, job.directory, brief, progress, job.style, citations,
-                    job.quality_mode, job.voice, reference_images=images, source_url=job.source_url,
-                )
+                settings = self.settings.model_copy(update={"studio_ai_provider": selected})
+                provider = None
+                if selected == "antigravity":
+                    provider = AntigravityProvider(settings)
+                    if job.ai_models:
+                        provider.models = job.ai_models
+                budget = asyncio.timeout(settings.antigravity_job_seconds) if provider else nullcontext()
+                try:
+                    async with budget:
+                        output = await make_film(
+                            settings, job.directory, brief, progress, job.style, citations,
+                            job.quality_mode, job.voice, reference_images=images, source_url=job.source_url, provider=provider,
+                            search_description=bundle.user_description if bundle else "",
+                            search_public=bundle.search_public if bundle else True,
+                        )
+                except TimeoutError as exception:
+                    if provider:
+                        raise RuntimeError("The Antigravity reel reached its overall deadline. Resume to reuse completed stages.") from exception
+                    raise
             else:
                 provider = MockStudioProvider() if sample else GeminiStudioProvider(self.settings.gemini_api_key or "", settings=self.settings)
                 graph = build_studio_graph(
@@ -314,18 +471,23 @@ class StudioJobManager:
                 logging.getLogger(__name__).warning("Could not checkpoint project %s", job.id)
             await job.events.emit("pipeline", "failed", message, 100, can_resume=job.resumable)
         finally:
-            events = job.events.events
+            events = job.events.events[event_offset:]
             if events:
                 origin = events[0].timestamp
                 try:
-                    (job.directory / "generation-timing.json").write_text(json.dumps({
+                    timing = {
                         "status": job.status.value, "total_seconds": round(time.monotonic() - started, 3),
+                        "first_event_id": events[0].id,
                         "events": [{"stage": event.agent, "elapsed_seconds": round(event.timestamp - origin, 3)}
                                    for event in events],
-                    }, indent=2), encoding="utf-8")
+                    }
+                    (job.directory / "generation-timing.json").write_text(json.dumps(timing, indent=2), encoding="utf-8")
+                    with (job.directory / "generation-attempts.jsonl").open("a", encoding="utf-8") as log:
+                        log.write(json.dumps(timing) + "\n")
                 except OSError:
                     logging.getLogger(__name__).warning("Could not save timings for project %s", job.id)
-            await job.events.close()
+            if job.status != ProjectStatus.CANCELLED:
+                await job.events.close()
 
     async def _replay_sample(self, job: StudioJob) -> StudioOutput:
         import json

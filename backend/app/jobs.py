@@ -14,6 +14,7 @@ from app.media.editor import VideoEditor
 from app.media.poster import PosterArtDirector
 from app.media.prefilter import prefilter_assets
 from app.providers.gemini import GeminiProvider
+from app.providers.antigravity import AntigravityTrailerProvider
 from app.providers.mock import MockPerceptionProvider, MockScreenwriterProvider
 from app.schemas import (
     AssetInput,
@@ -23,6 +24,7 @@ from app.schemas import (
     PressKitOutput,
     ProjectSnapshot,
     ProjectStatus,
+    TrailerEDL,
 )
 from app.validation import UploadValidationError
 
@@ -71,10 +73,40 @@ class JobManager:
         return self.settings.data_dir / project_id
 
     def get(self, project_id: str) -> Job:
-        try:
-            return self.jobs[project_id]
-        except KeyError as error:
-            raise LookupError("Project not found") from error
+        if project_id not in self.jobs:
+            try:
+                self.jobs[project_id] = self._restore_complete(project_id)
+            except (OSError, ValueError) as error:
+                raise LookupError("Project not found") from error
+        return self.jobs[project_id]
+
+    def _restore_complete(self, project_id: str) -> Job:
+        directory = self.project_dir(project_id)
+        output_dir = directory / "output"
+        manifest = output_dir / "press-kit.json"
+        trailer = output_dir / "trailer.mp4"
+        poster = output_dir / "poster.png"
+        if not trailer.is_file() or not poster.is_file():
+            raise LookupError("Project not found")
+        if manifest.is_file():
+            output = PressKitOutput.model_validate_json(manifest.read_text(encoding="utf-8"))
+        else:
+            edl = TrailerEDL.model_validate_json((output_dir / "edl.json").read_text(encoding="utf-8"))
+            cast = []
+            for index, credit in enumerate(edl.cast, 1):
+                path = output_dir / f"cast-{index:02d}.png"
+                url = f"/media/{project_id}/output/{path.name}" if path.is_file() else None
+                cast.append(credit.model_copy(update={"card_url": url}))
+            output = PressKitOutput(
+                trailer_url=f"/media/{project_id}/output/trailer.mp4",
+                poster_url=f"/media/{project_id}/output/poster.png",
+                cast_cards=cast, edl=edl, duration=edl.duration, beat_markers=edl.beat_markers,
+            )
+        return Job(project_id, output.edl.genre, directory, self._events(project_id, terminal=True),
+                   created_at=trailer.stat().st_mtime, output=output, status=ProjectStatus.COMPLETE)
+
+    def _events(self, project_id, *, terminal=False):
+        return EventBus(project_id, self.settings.data_dir / ".studio-state" / "trailer-events.sqlite3", terminal=terminal)
 
     async def create(
         self,
@@ -87,7 +119,7 @@ class JobManager:
         sample: bool = False,
     ) -> ProjectSnapshot:
         directory = self.project_dir(project_id)
-        job = Job(id=project_id, genre=genre, directory=directory, events=EventBus(project_id))
+        job = Job(id=project_id, genre=genre, directory=directory, events=self._events(project_id))
         self.jobs[project_id] = job
         try:
             job.assets = await asyncio.to_thread(prefilter_assets, directory, inputs)
@@ -137,7 +169,12 @@ class JobManager:
             if sample and (SAMPLE_DIR / "output" / "press-kit.json").exists():
                 output = await self._replay_sample(job, cast, notes)
             else:
-                perception = MockPerceptionProvider() if sample else GeminiProvider(self.settings.gemini_api_key or "")
+                if sample:
+                    perception = MockPerceptionProvider()
+                elif self.settings.effective_studio_provider == "antigravity":
+                    perception = AntigravityTrailerProvider(self.settings)
+                else:
+                    perception = GeminiProvider(self.settings.gemini_api_key or "")
                 screenwriter = MockScreenwriterProvider() if sample else perception
                 graph = build_graph(
                     perception,
@@ -162,6 +199,10 @@ class JobManager:
                 job.assets = result["assets"]
                 output = result["output"]
             job.output = output
+            manifest = job.directory / "output" / "press-kit.json"
+            pending = manifest.with_suffix(".pending")
+            pending.write_text(output.model_dump_json(), encoding="utf-8")
+            pending.replace(manifest)
             job.status = ProjectStatus.COMPLETE
             await job.events.emit(
                 "premiere", "complete", "The premiere is ready.", 100, payload={"output": output.model_dump()}

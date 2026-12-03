@@ -7,7 +7,7 @@ from app.studio.cinematic import inline_script_json
 
 
 class VectorLayer(BaseModel):
-    shape: Literal["circle", "rect", "line", "ring", "text", "polygon"]
+    shape: Literal["circle", "rect", "line", "ring", "text", "polygon", "gear", "arrow", "bar", "arc"]
     x: float = Field(ge=0.06, le=0.94)
     y: float = Field(ge=0.07, le=0.91)
     width: float = Field(default=0.15, gt=0, le=1)
@@ -19,6 +19,9 @@ class VectorLayer(BaseModel):
     angle: float = Field(default=0, ge=-360, le=360)
     delay: float = Field(default=0, ge=0, le=0.80)
     label: str = Field(default="", max_length=36)
+    track: str = Field(default="", max_length=32)
+    teeth: int = Field(default=12, ge=5, le=32)
+    paint: Literal["auto", "fill", "outline"] = "auto"
     points: list[tuple[float, float]] = Field(default_factory=list, max_length=12)
 
 
@@ -29,11 +32,11 @@ class MotionRecipe(BaseModel):
 def match_cut_offsets(previous: MotionRecipe | None, current: MotionRecipe) -> dict[int, tuple[float, float]]:
     if not previous:
         return {}
-    subjects = {(layer.shape, layer.label.casefold()): layer for layer in previous.layers
-                if layer.label and layer.shape in {"circle", "ring", "polygon"}}
+    subjects = {(layer.shape, (layer.track or layer.label).casefold()): layer for layer in previous.layers
+                if layer.track or layer.label and layer.shape in {"circle", "ring", "polygon", "gear"}}
     offsets = {}
     for index, layer in enumerate(current.layers):
-        before = subjects.get((layer.shape, layer.label.casefold()))
+        before = subjects.get((layer.shape, (layer.track or layer.label).casefold()))
         if not before:
             continue
         prior_x = before.x + (before.dx if before.motion == "move" else 0)
@@ -55,6 +58,7 @@ def recipe_body(recipe: MotionRecipe, previous: MotionRecipe | None = None) -> s
 const layers = {layers};
 const u = clamp(localT / duration, 0, 1);
 const area = {{ left: 84, top: 375, width: 912, height: 1045 }};
+const labels = [];
 for (const layer of layers) {{
   const progress = clamp((u - layer.delay) / Math.max(0.15, 0.76 - layer.delay), 0, 1);
   const eased = easeInOutCubic(progress);
@@ -79,6 +83,28 @@ for (const layer of layers) {{
   ctx.beginPath();
   if (layer.shape === 'line') {{
     ctx.moveTo(-width/2, 0); ctx.lineTo(width/2, 0); ctx.stroke();
+  }} else if (layer.shape === 'arrow') {{
+    const end = width / 2;
+    const head = Math.min(width / 3, Math.max(14, height / 2));
+    ctx.moveTo(-end, 0); ctx.lineTo(end, 0);
+    ctx.lineTo(end - head, -head / 2);
+    ctx.moveTo(end, 0); ctx.lineTo(end - head, head / 2); ctx.stroke();
+  }} else if (layer.shape === 'gear') {{
+    for (let index = 0; index < layer.teeth * 4; index++) {{
+      const angle = (index / (layer.teeth * 4)) * Math.PI * 2;
+      const radius = index % 4 === 0 || index % 4 === 3 ? 0.8 : 1;
+      const px = Math.cos(angle) * width / 2 * radius;
+      const py = Math.sin(angle) * height / 2 * radius;
+      if (index === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+    }}
+    ctx.closePath(); ctx.stroke();
+    ctx.beginPath();
+    ctx.ellipse(0, 0, width * 0.13, height * 0.13, 0, 0, Math.PI * 2);
+    ctx.stroke();
+  }} else if (layer.shape === 'arc') {{
+    const sweep = layer.motion === 'reveal' ? eased : 1;
+    ctx.ellipse(0, 0, width/2, height/2, 0, -Math.PI/2, -Math.PI/2 + sweep * Math.PI * 1.65);
+    ctx.stroke();
   }} else if (layer.shape === 'circle' || layer.shape === 'ring') {{
     ctx.ellipse(0, 0, width/2, height/2, 0, 0, Math.PI * 2);
     if (layer.shape === 'ring') ctx.stroke();
@@ -93,30 +119,73 @@ for (const layer of layers) {{
     }}
     ctx.closePath();
     ctx.fill();
+  }} else if (layer.shape === 'bar') {{
+    const amount = layer.motion === 'reveal' ? Math.max(0.02, eased) : 1;
+    ctx.fillRect(-width/2, -height/2, width * amount, height);
   }} else if (layer.shape === 'rect') {{
     roundRectPath(ctx, -width/2, -height/2, width, height, Math.min(24, width/4, height/4));
-    ctx.fill();
+    if (layer.paint === 'outline' || (layer.paint === 'auto' && layer.color === 'ink' && layer.width > 0.25)) {{
+      const alpha = ctx.globalAlpha;
+      ctx.globalAlpha = alpha * 0.12;
+      ctx.fill();
+      ctx.globalAlpha = alpha * 0.65;
+      ctx.stroke();
+    }} else {{
+      ctx.fill();
+    }}
   }}
   if (layer.label && (layer.shape === 'text' || width >= 92 || /[0-9]/.test(layer.label))) {{
-    ctx.font = '650 34px system-ui, sans-serif';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    if (layer.shape !== 'text') ctx.fillStyle = layer.color === 'ink' || layer.color === 'accent' ? P.bg : P.ink;
-    ctx.fillText(layer.label, 0, 0, Math.max(90, width));
+    labels.push({{ text: layer.label, x, y, width, height, shape: layer.shape, opacity: ctx.globalAlpha }});
   }}
   ctx.restore();
 }}
+const placed = [];
+ctx.save();
+ctx.font = '650 34px system-ui, sans-serif';
+ctx.textAlign = 'center';
+ctx.textBaseline = 'middle';
+for (const label of labels) {{
+  const pillWidth = Math.min(360, Math.max(96, ctx.measureText(label.text).width + 24));
+  const half = pillWidth / 2;
+  const candidates = label.shape === 'text'
+    ? [[label.x, label.y], [label.x, label.y - 51], [label.x, label.y + 51]]
+    : [[label.x, label.y - label.height / 2 - 29],
+       [label.x, label.y + label.height / 2 + 29],
+       [label.x + label.width / 2 + half + 8, label.y],
+       [label.x - label.width / 2 - half - 8, label.y]];
+  for (const [cx, cy] of candidates) {{
+    const x = clamp(cx, area.left + half, area.left + area.width - half);
+    const y = clamp(cy, area.top + 24, area.top + area.height - 24);
+    if (placed.some(p => Math.abs(p.x - x) < p.half + half + 9 && Math.abs(p.y - y) < 50)) continue;
+    placed.push({{x, y, half}});
+    ctx.globalAlpha = label.opacity;
+    ctx.fillStyle = P.bg;
+    ctx.beginPath();
+    roundRectPath(ctx, x - half, y - 22, pillWidth, 44, 9);
+    ctx.fill();
+    ctx.fillStyle = P.ink;
+    ctx.fillText(label.text, x, y + 1, pillWidth - 20);
+    break;
+  }}
+}}
+ctx.restore();
 """
 
 
-RECIPE_PROMPT = (
-    "For shots you can draw with vectors, add motion_recipe with a layers array of 3–16 purposeful layers. "
+LAYER_RECIPE_INSTRUCTIONS = (
     "Draw the recurring subject using several layers and consistent proportions. Layers are drawn back to front. "
-    "Each layer has shape circle, ring, rect, line, polygon, or text; normalized center x and y (0.1–0.9); "
+    "Each layer has shape circle, ring, rect, line, polygon, text, gear, arrow, bar, or arc; normalized center x and y (0.1–0.9); "
     "width and height fractions; color ink, accent, muted, or surface; motion still, move, reveal, grow, "
     "rotate, or pulse; dx and dy displacements for move; angle in degrees for line slope or rotation; "
     "and optional delay (0–0.8) and label. Polygon points are pairs relative to its center from -1 to 1. "
+    "Use gear for toothed mechanisms (optional teeth count), arrow for directed action, and bar or arc for reveals. "
+    "Use optional paint outline for large panels over other shapes. Keep filled panels behind their subjects. "
+    "Give a recurring subject the same optional track identifier so neighboring scenes preserve its identity. "
     "Keep circles at about 0.87 times their width fraction for height. Match action and reaction with delays. "
     "Use a few readable labels and animate the visible subject, with at least one move, grow or rotate. "
-    "Omit motion_recipe when the shot genuinely needs custom illustration. "
+)
+
+RECIPE_PROMPT = (
+    "For shots you can draw with vectors, add motion_recipe with a layers array of 3–16 purposeful layers. "
+    + LAYER_RECIPE_INSTRUCTIONS + "Omit motion_recipe when the shot genuinely needs custom illustration. "
 )

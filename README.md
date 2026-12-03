@@ -56,6 +56,28 @@ Automatic scores vary by reel and respond to its scene timing. Use **Try another
 
 AMD TokenLab and Kimi can return vector layers in the storyboard for local animation. The studio requests custom motion code for other shots and reviews frames around cuts. Failed jobs in these modes expose **Resume generation** and reuse cached model and speech results when their inputs match.
 
+## Antigravity CLI
+
+Install and sign in to Antigravity CLI under the same Linux or WSL user that runs FastAPI. Set `STUDIO_AI_PROVIDER=antigravity` in `backend/.env`. The backend finds `agy` on `PATH` or in `~/.local/bin`. Set `ANTIGRAVITY_CLI_PATH` to use a different installation. Antigravity handles story, research direction, motion, and image review. Piper, Chromium, and FFmpeg handle the media locally.
+
+When a reel starts, Antigravity refines the brief using the description and supporting attachments. For web research, the application supplies Antigravity with the description separately and runs the resulting public-topic queries through the configured web search. Extractable PDF, DOCX, TXT, and Markdown are supported. Expand **Enhanced brief** in the completed project to review the direction used for the storyboard.
+
+Strict directed reels verify the wording of narration and visible claims against the cited passages before rendering. The original claim review is available in the project. Operators can set `STUDIO_CLAIM_REVIEW=observe` in staging to continue with **Claim verification pending** when factual review needs work.
+
+| Pipeline step | Skill |
+| --- | --- |
+| Improve the submitted brief | [reel-brief](backend/app/studio/skills/reel-brief/SKILL.md) |
+| Plan public evidence searches | [reel-research](backend/app/studio/skills/reel-research/SKILL.md) |
+| Write and source the story | [reel-story](backend/app/studio/skills/reel-story/SKILL.md) |
+| Check exact narration and graphic claims | [reel-fact-check](backend/app/studio/skills/reel-fact-check/SKILL.md) |
+| Direct and repair motion | [reel-motion](backend/app/studio/skills/reel-motion/SKILL.md) |
+| Direct voice and score | [reel-voice-score](backend/app/studio/skills/reel-voice-score/SKILL.md) |
+| Verify actual frames | [reel-review](backend/app/studio/skills/reel-review/SKILL.md) |
+
+The backend supplies the matching `SKILL.md` instructions to the headless CLI or ACP request. For manual Antigravity sessions, copy an individual skill folder to your workspace's `.agents/skills/` directory. [Antigravity skills](https://antigravity.google/docs/skills)
+
+The [Oracle and Cloudflare Pages setup](deploy/oracle/README.md) includes the systemd service, Pages build settings, private proxy credentials, and deployment checks.
+
 ## Studio API
 
 ### AMD TokenLab
@@ -103,14 +125,15 @@ npm test
 npm run typecheck
 npm run build
 node tests/studio-e2e.mjs
+CUTLINE_EDITOR_TEST_PROJECT=PROJECT_ID node tests/editor-scrub-bench.mjs
 ```
 
 The browser suite requires this checkout's backend on port 8000 and frontend on port 3000. Live provider smoke is separate from offline verification. The URL check uses `https://example.com` by default; set `STUDIO_TEST_URL` to test another domain. The topic check posts multipart input and requires external evidence, 6–8 cited scenes, and all six strict audit scores when strict mode is selected.
 
 ```bash
 cd backend
-../.venv/bin/python scripts/e2e_studio_live.py
-STUDIO_TEST_TOPIC="A short cinematic documentary about ocean cleanup robots." ../.venv/bin/python scripts/e2e_studio_live.py
+STUDIO_LIVE=1 ../.venv/bin/python scripts/e2e_studio_live.py
+STUDIO_LIVE=1 STUDIO_TEST_TOPIC="A short cinematic documentary about ocean cleanup robots." ../.venv/bin/python scripts/e2e_studio_live.py
 ```
 
 Results and unrun live checks are recorded in `docs/superpowers/verification.md`. Design direction and final polish are in `design-system/cutline/MASTER.md` and `docs/superpowers/unslop-audit.md`.

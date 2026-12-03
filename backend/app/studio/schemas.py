@@ -1,5 +1,5 @@
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field, HttpUrl, model_validator
 
@@ -20,7 +20,18 @@ class SourceCitation(BaseModel):
     title: str
     claim: str
     locator: str | None = None
+    retrieved_at: str | None = None
     content: str = Field(default="", exclude=True)
+
+
+class VerifiedClaim(BaseModel):
+    id: str
+    placement: Literal["title", "headline", "narration", "graphic"]
+    text: str
+    status: Literal["supported", "contradicted", "insufficient", "nonfactual"]
+    evidence: SourceCitation | None = None
+    passage_sha256: str | None = None
+    reason: str
 
 
 class SourceBundle(BaseModel):
@@ -28,6 +39,8 @@ class SourceBundle(BaseModel):
     title: str
     source_url: str
     dom_copy: str
+    user_description: str = ""
+    search_public: bool = True
     palette: list[str]
     fonts: list[str]
     assets: list[StudioAsset]
@@ -85,6 +98,7 @@ class StoryScene(BaseModel):
     narration: str
     visual_prompt: str
     source_refs: list[int] = Field(default_factory=list)
+    claims: list[VerifiedClaim] = Field(default_factory=list)
     visual_type: Literal[
         "screenshot",
         "source_image",
@@ -110,8 +124,16 @@ class StoryScene(BaseModel):
         return self
 
 
+class ScoreDirection(BaseModel):
+    tempo: int = Field(ge=55, le=155)
+    instrument: Literal["pluck", "mallet", "synth", "bass"]
+    energy: list[Annotated[float, Field(ge=0, le=1)]] = Field(default_factory=list, max_length=8)
+
+
 class Storyboard(BaseModel):
     directed_motion: bool = False
+    score: ScoreDirection | None = None
+    score_version: Literal[3, 4] = 3
     title: str
     style: str
     voice: str
@@ -120,6 +142,7 @@ class Storyboard(BaseModel):
     scenes: list[StoryScene] = Field(min_length=4, max_length=8)
     sources: list[SourceCitation]
     speech_style: str
+    claim_verification: Literal["verified", "pending", "legacy_review"] = "legacy_review"
 
     @model_validator(mode="after")
     def valid_timeline(self):
@@ -152,6 +175,7 @@ class StudioAudio(BaseModel):
 
 class StudioOutput(BaseModel):
     html_url: str | None = None
+    enhanced_brief: str | None = None
     production_provider: str | None = None
     production_models: list[str] = Field(default_factory=list)
     narration_voice: str | None = None
@@ -169,12 +193,14 @@ class StudioOutput(BaseModel):
     voice: str = "Fenrir"
     quality_mode: Literal["strict", "draft"] = "strict"
     review_label: str | None = None
+    claim_verification: Literal["verified", "pending", "legacy_review"] = "legacy_review"
     critique_scores: dict[str, int] = Field(default_factory=dict)
 
 
 class StudioProjectSnapshot(BaseModel):
     id: str
     can_resume: bool = False
+    can_cancel: bool = False
     status: ProjectStatus
     source_url: str
     source_title: str = ""

@@ -56,7 +56,7 @@ try {
 
   await page.goto(base, { waitUntil: "domcontentloaded" });
   await page.getByRole("button", { name: /Load Sample Chaos Trip/i }).click();
-  await page.waitForURL(/\/project\/[a-f0-9]+/, { timeout: 30000 });
+  await page.waitForURL(/\/project\/?\?id=[a-f0-9]+/, { timeout: 30000 });
   await page.getByText("THE PREMIERE PRESS KIT / FINAL CUT").waitFor({ timeout: 90000 });
   const projectUrl = page.url();
   const trailer = page.locator("video[aria-label$='vertical movie trailer']");
@@ -91,7 +91,7 @@ try {
   await page.getByRole("dialog", { name: "Edit decision list" }).waitFor();
   await page.getByRole("button", { name: "Close inspector" }).click();
 
-  const projectId = projectUrl.split("/").pop();
+  const projectId = new URL(projectUrl).searchParams.get("id");
   const zip = await page.request.get(`${base}/api/projects/${projectId}/download`);
   assert.equal(zip.status(), 200);
   const zipBody = await zip.body();

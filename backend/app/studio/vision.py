@@ -2,7 +2,7 @@ import asyncio
 from math import ceil
 from pathlib import Path
 
-from PIL import Image, ImageDraw
+from PIL import Image, ImageChops, ImageDraw, ImageStat
 from playwright.async_api import async_playwright
 from pydantic import BaseModel
 
@@ -130,13 +130,31 @@ def review_sheets(directory, times):
                  for start in range(0, len(frames), 9))
 
 
+def motion_diagnostics(board: Storyboard, directory: Path, times: list[float]) -> list[dict]:
+    frames: dict[str, list[Image.Image]] = {}
+    for index, time in enumerate(times):
+        scene = next((scene for scene in board.scenes if time < scene.end), board.scenes[-1])
+        path = directory / "audit" / f"frame-{index:02d}-{time:.3f}.png"
+        with Image.open(path) as image:
+            frame = image.crop((80, 340, 1000, 1510)).convert("RGB").resize((80, 100))
+        frames.setdefault(scene.id, []).append(frame)
+    report = []
+    for scene_id, samples in frames.items():
+        max_detail = max(max(ImageStat.Stat(sample).stddev) for sample in samples)
+        max_change = max((max(ImageStat.Stat(ImageChops.difference(a, b)).mean)
+                          for a, b in zip(samples, samples[1:])), default=0)
+        report.append({"id": scene_id, "samples": len(samples), "body_detail": round(max_detail, 2),
+                       "adjacent_sample_change": round(max_change, 2)})
+    return report
+
+
 async def capture_keyframes(html: str, project_dir: Path, times: list[float], validate_clock: bool = False) -> Path:
     audit_dir = project_dir / "audit"
     audit_dir.mkdir(parents=True, exist_ok=True)
     frames: list[Path] = []
     async with async_playwright() as playwright:
         browser = await playwright.chromium.launch()
-        page = await browser.new_page(viewport={"width": 1080, "height": 1920})
+        page = await browser.new_page(viewport={"width": 1080, "height": 1920}, service_workers="block")
         server = await configure_offline_page(page, project_dir)
         try:
             await page.set_content(localize_motion_html(html, project_dir, server.base_url), wait_until="load")

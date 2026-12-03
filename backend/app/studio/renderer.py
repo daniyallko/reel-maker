@@ -112,7 +112,8 @@ def caption_cues(storyboard: Storyboard, durations: list[float]):
             cursor = end
 
 
-def build_mix_command(project_dir: Path, storyboard: Storyboard, voice: Path, music: Path | None, captions: Path, output: Path, piped: bool = False, mixed: bool = False) -> list[str]:
+def build_mix_command(project_dir: Path, storyboard: Storyboard, voice: Path, music: Path | None, captions: Path,
+                      output: Path, piped: bool = False, mixed: bool = False, embedded_captions: bool = False) -> list[str]:
     frames = project_dir / "frames" / "frame-%06d.png"
     subtitle_path = str(captions).replace(":", "\\:").replace("'", "\\'")
     sfx_dir = Path(__file__).resolve().parents[2] / "assets" / "music" / "sfx"
@@ -152,8 +153,9 @@ def build_mix_command(project_dir: Path, storyboard: Storyboard, voice: Path, mu
         "-i", str(voice),
         *([] if mixed else (["-i", str(music)] if music else ["-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo"])),
         *([] if mixed else sfx_args),
-        "-filter_complex_threads", "1", "-filter_complex", f"[0:v]subtitles='{subtitle_path}'[vout]" if mixed else filter_graph,
-        "-map", "[vout]", "-map", "1:a" if mixed else "[aout]",
+        *([] if embedded_captions else ["-filter_complex_threads", "1", "-filter_complex",
+            f"[0:v]subtitles='{subtitle_path}'[vout]" if mixed else filter_graph]),
+        "-map", "0:v" if embedded_captions else "[vout]", "-map", "1:a" if mixed else "[aout]",
         "-t", str(storyboard.duration), "-r", "30",
         "-c:v", "libx264", "-threads", "2", "-preset", "veryfast", "-crf", "22",
         "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-ar", "48000",
@@ -224,7 +226,7 @@ async def stream_motion_to_ffmpeg(html: str, project_dir: Path, storyboard: Stor
     try:
         async with asyncio.timeout(600), async_playwright() as playwright:
             browser = await playwright.chromium.launch()
-            page = await browser.new_page(viewport={"width": 1080, "height": 1920})
+            page = await browser.new_page(viewport={"width": 1080, "height": 1920}, service_workers="block")
             server = await configure_offline_page(page, project_dir)
             try:
                 await page.set_content(localize_motion_html(html, project_dir, server.base_url), wait_until="load")
@@ -290,7 +292,7 @@ class MotionRenderer:
         return output
 
 
-def verify_studio_video(path: Path, expected_duration: float | None = None) -> QAResult:
+def verify_studio_video(path: Path, expected_duration: float | None = None, *, allow_silence=False) -> QAResult:
     errors: list[str] = []
     duration = width = height = 0
     has_audio = False
@@ -321,14 +323,15 @@ def verify_studio_video(path: Path, expected_duration: float | None = None) -> Q
             audio_duration = float(audio.get("duration", duration))
             if abs(audio_duration - duration) > 0.1:
                 errors.append(f"Audio/video duration mismatch: {abs(audio_duration - duration):.2f}s")
-        decode = subprocess.run(["ffmpeg", "-v", "error", "-i", str(path), "-f", "null", "-"], capture_output=True, text=True)
+        decode = subprocess.run(["ffmpeg", "-v", "error", "-i", str(path), "-f", "null", "-"],
+                                capture_output=True, text=True, timeout=90)
         if decode.returncode or decode.stderr.strip():
             errors.append(decode.stderr.strip() or "Frame decode failed")
-        if has_audio and expected_duration is None:
+        if has_audio and not allow_silence:
             volume = subprocess.run([
                 "ffmpeg", "-hide_banner", "-nostats", "-i", str(path), "-map", "0:a:0",
                 "-af", "volumedetect", "-f", "null", "-",
-            ], capture_output=True, text=True)
+            ], capture_output=True, text=True, timeout=60)
             if volume.returncode:
                 errors.append(volume.stderr.strip() or "Audio volume inspection failed")
             else:
@@ -337,6 +340,6 @@ def verify_studio_video(path: Path, expected_duration: float | None = None) -> Q
                     errors.append("Audio volume could not be measured")
                 elif match.group(1) == "-inf" or float(match.group(1)) < -50:
                     errors.append("Audio is silent or below -50 dB")
-    except (KeyError, StopIteration, ValueError, RuntimeError, FileNotFoundError) as error:
+    except (KeyError, StopIteration, ValueError, RuntimeError, FileNotFoundError, subprocess.TimeoutExpired) as error:
         errors.append(str(error))
     return QAResult(valid=not errors, duration=duration, width=width, height=height, has_audio=has_audio, errors=errors)

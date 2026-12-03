@@ -3,7 +3,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from app.studio.html_reel import ReelDesign, ReelExports, ReelNoteInput, add_note, frame_document, prepare_reel, read_edits
+from app.studio.html_reel import ReelDesign, ReelExports, ReelNoteInput, add_note, frame_document, prepare_reel, read_edits, styled_motion
 from app.studio.providers import mock_storyboard
 from app.studio.schemas import StudioAsset, StudioAudio
 
@@ -32,7 +32,7 @@ async def test_html_publish_and_revision_cached_export(tmp_path, monkeypatch):
     monkeypatch.setattr("app.studio.html_reel.verify_studio_video", lambda path: SimpleNamespace(valid=True))
     html = "<html><head></head><body><script>window.seekTo = (t) => t;</script></body></html>"
     output = prepare_reel(html, board, [cover], audio, tmp_path, "draft")
-    assert output.html_url.endswith("/play") and not output.trailer_url
+    assert output.html_url == f"/project/play/?id={tmp_path.name}" and not output.trailer_url
     assert not list(tmp_path.rglob("*.mp4"))
     encoder.assert_not_awaited()
     assert "link2reel-frame" in frame_document(tmp_path)
@@ -53,3 +53,23 @@ def test_frame_notes_persist_and_are_bounded(tmp_path):
     assert read_edits(tmp_path).notes == [saved]
     with pytest.raises(ValueError):
         add_note(tmp_path, 32, ReelNoteInput(frame=960, text="Too late"))
+
+
+@pytest.mark.asyncio
+async def test_export_caption_layer_seeks_with_the_same_cue_intervals():
+    from playwright.async_api import async_playwright
+
+    html = "<html><head></head><body><script>window.seekTo = (t) => t;</script></body></html>"
+    cues = [{"start": 0.5, "end": 1, "text": "A chain moves."}]
+    async with async_playwright() as playwright:
+        browser = await playwright.chromium.launch()
+        try:
+            page = await browser.new_page()
+            await page.set_content(styled_motion(html, ReelDesign(font="serif"), captions=cues))
+            layer = page.locator("#reel-caption-layer")
+            for time, expected in [(0, ""), (0.5, "A chain moves."), (1, ""), (0.5, "A chain moves.")]:
+                await page.evaluate("time => window.seekTo(time)", time)
+                assert (await layer.inner_text()).strip() == expected
+                assert await layer.is_visible() is bool(expected)
+        finally:
+            await browser.close()

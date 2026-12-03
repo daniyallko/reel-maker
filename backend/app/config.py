@@ -1,5 +1,6 @@
 from functools import lru_cache
 from pathlib import Path
+from typing import Literal
 
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -8,6 +9,30 @@ BACKEND_DIR = Path(__file__).resolve().parent.parent
 
 
 class Settings(BaseSettings):
+    studio_ai_provider: Literal["auto", "antigravity", "amd", "kimi", "gemini"] = Field(
+        default="auto", validation_alias="STUDIO_AI_PROVIDER",
+    )
+    antigravity_cli_path: str = Field(default="agy", validation_alias="ANTIGRAVITY_CLI_PATH")
+    antigravity_text_model: str = Field(default="", validation_alias="ANTIGRAVITY_TEXT_MODEL")
+    antigravity_director_model: str = Field(default="", validation_alias="ANTIGRAVITY_DIRECTOR_MODEL")
+    antigravity_vision_model: str = Field(default="", validation_alias="ANTIGRAVITY_VISION_MODEL")
+    antigravity_timeout_seconds: int = Field(default=180, ge=1, le=600, validation_alias="ANTIGRAVITY_TIMEOUT_SECONDS")
+    antigravity_job_seconds: int = Field(default=900, ge=60, le=3600, validation_alias="ANTIGRAVITY_JOB_SECONDS")
+    antigravity_auth: Literal["personal", "gemini_api", "cloud_adc"] = Field(
+        default="personal", validation_alias="ANTIGRAVITY_AUTH",
+    )
+    deploy_origin_secret: str | None = Field(default=None, validation_alias="REEL_ORIGIN_SECRET")
+    access_team_domain: str | None = Field(default=None, validation_alias="CF_ACCESS_TEAM_DOMAIN")
+    access_audience: str | None = Field(default=None, validation_alias="CF_ACCESS_AUD")
+    studio_upload_mib: int = Field(default=32, ge=2, le=128, validation_alias="STUDIO_UPLOAD_MIB")
+    trailer_upload_mib: int = Field(default=224, ge=2, le=1024, validation_alias="TRAILER_UPLOAD_MIB")
+    generation_limit_hourly: int = Field(default=12, ge=1, validation_alias="REEL_GENERATIONS_PER_HOUR")
+    export_limit_hourly: int = Field(default=30, ge=1, validation_alias="REEL_EXPORTS_PER_HOUR")
+    stills_limit_minute: int = Field(default=90, ge=1, validation_alias="REEL_STILLS_PER_MINUTE")
+    studio_active_generations: int = Field(default=2, ge=1, le=8, validation_alias="STUDIO_ACTIVE_GENERATIONS")
+    studio_recover_on_startup: bool = Field(default=False, validation_alias="STUDIO_RECOVER_ON_STARTUP")
+    studio_export_worker: Literal["inline", "external"] = Field(default="inline", validation_alias="STUDIO_EXPORT_WORKER")
+    studio_claim_review: Literal["enforce", "observe"] = Field(default="enforce", validation_alias="STUDIO_CLAIM_REVIEW")
     kimi_only: bool = Field(default=False, validation_alias="STUDIO_KIMI_ONLY")
     moonshot_api_key: str | None = Field(default=None, validation_alias="MOONSHOT_API_KEY")
     amd_tokenlab_api_key: str | None = Field(default=None, validation_alias="AMD_TOKENLAB_API_KEY")
@@ -35,6 +60,18 @@ class Settings(BaseSettings):
         default=BACKEND_DIR / "data", validation_alias="CUTLINE_DATA_DIR"
     )
     frontend_origin: str = "http://localhost:3000"
+
+    @property
+    def project_access_enabled(self) -> bool:
+        return bool(self.access_team_domain or self.access_audience)
+
+    @property
+    def effective_studio_provider(self) -> str:
+        if self.studio_ai_provider != "auto":
+            return self.studio_ai_provider
+        if self.amd_tokenlab_api_key:
+            return "amd"
+        return "kimi" if self.kimi_only else "gemini"
 
     @property
     def gemini_enabled(self) -> bool:

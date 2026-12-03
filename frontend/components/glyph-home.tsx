@@ -2,13 +2,14 @@
 
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { createStudioInput, createStudioSample } from "@/lib/api";
+import Link from "next/link";
+import { createStudioInput, createStudioSample, getStudioCapabilities } from "@/lib/api";
 import { DEFAULT_SETTINGS, SPECIES, type GlyphSettings, type SpeciesKey } from "@/lib/glyph-animals";
 import { GlyphCanvas } from "./glyph-canvas";
 import { GlyphTweaks } from "./glyph-tweaks";
 import { ErrorNote } from "./ui";
 
-const ACCEPTED_EXTENSIONS = new Set(["pdf", "txt", "png", "jpg", "jpeg", "webp"]);
+const ACCEPTED_EXTENSIONS = new Set(["pdf", "docx", "txt", "md", "png", "jpg", "jpeg", "webp"]);
 const MAX_FILE_BYTES = 10 * 1024 * 1024;
 const MAX_TOTAL_BYTES = 30 * 1024 * 1024;
 
@@ -19,12 +20,20 @@ export function GlyphHome() {
   const [text, setText] = useState("");
   const [files, setFiles] = useState<File[]>([]);
   const [qualityMode, setQualityMode] = useState<"strict" | "draft">("strict");
+  const [searchPublic, setSearchPublic] = useState(true);
+  const [capabilities, setCapabilities] = useState<Awaited<ReturnType<typeof getStudioCapabilities>> | null>(null);
   const [pending, setPending] = useState<"url" | "sample" | null>(null);
   const [error, setError] = useState("");
   const [thumb, setThumb] = useState({ left: 0, top: 4, width: 0, height: 32 });
   const buttons = useRef<Array<HTMLButtonElement | null>>([]);
   const textarea = useRef<HTMLTextAreaElement>(null);
   const count = useRef<number | undefined>(undefined);
+
+  useEffect(() => {
+    let active = true;
+    getStudioCapabilities().then((value) => { if (active) setCapabilities(value); }).catch(() => {});
+    return () => { active = false; };
+  }, []);
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
@@ -87,7 +96,7 @@ export function GlyphHome() {
     if (!incoming) return;
     const selected = [...incoming];
     if (selected.some((file) => !ACCEPTED_EXTENSIONS.has(file.name.split(".").pop()?.toLowerCase() ?? ""))) {
-      setError("Use PDF, TXT, PNG, JPG, JPEG, or WebP source files.");
+      setError("Use PDF, DOCX, TXT, Markdown, PNG, JPG, or WebP source files.");
       return;
     }
     if (selected.some((file) => file.size > MAX_FILE_BYTES)) {
@@ -110,6 +119,10 @@ export function GlyphHome() {
   async function submit(event: React.FormEvent) {
     event.preventDefault();
     if ((!text.trim() && !files.length) || pending) return;
+    if (capabilities?.attachments === false && files.length) {
+      setError("The selected AI provider accepts a text brief. Remove the files to continue.");
+      return;
+    }
     if (/^https?:\/\//i.test(text.trim())) {
       try {
         const parsed = new URL(text.trim());
@@ -122,8 +135,8 @@ export function GlyphHome() {
     setPending("url");
     setError("");
     try {
-      const project = await createStudioInput({ source: text.trim(), style: settings.style, voice: settings.voice, qualityMode, files });
-      router.push(`/project/${project.id}`);
+      const project = await createStudioInput({ source: text.trim(), style: settings.style, voice: settings.voice, qualityMode, files, searchPublic });
+      router.push(`/project/?id=${encodeURIComponent(project.id)}`);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Your story could not be started.");
       setPending(null);
@@ -135,7 +148,7 @@ export function GlyphHome() {
     setError("");
     try {
       const project = await createStudioSample();
-      router.push(`/project/${project.id}`);
+      router.push(`/project/?id=${encodeURIComponent(project.id)}`);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "The portfolio demo could not be loaded.");
       setPending(null);
@@ -176,6 +189,7 @@ export function GlyphHome() {
           <p className="hero-eyebrow">LINK2REEL / CINEMATIC STORY STUDIO</p>
           <h1>Your story. <span>Cut like a film.</span></h1>
           <p>Links, ideas, PDFs, and images become cinematic vertical reels with narration, motion, and a finished press kit.</p>
+          <Link className="mt-3 inline-block underline underline-offset-4" href="/projects/">Projects</Link>
         </div>
         <form className="composer glass" onSubmit={submit} noValidate>
           <div className="composer-input">
@@ -193,14 +207,24 @@ export function GlyphHome() {
           <p className="source-guidance">Start with a URL, topic, or rough idea. Add source files for richer evidence.</p>
 
           <div className="source-upload">
-            <input id="source-files" type="file" multiple accept=".pdf,.txt,.png,.jpg,.jpeg,.webp" onChange={(event) => addFiles(event.target.files)} className="sr-only" />
+            <input id="source-files" type="file" multiple accept=".pdf,.docx,.txt,.md,.png,.jpg,.jpeg,.webp" disabled={capabilities?.attachments === false}
+              onChange={(event) => addFiles(event.target.files)} className="sr-only" />
             <label htmlFor="source-files" className="upload-button">Add source files</label>
-            <span className="upload-types">PDF, TXT, PNG, JPG, WebP · 8 files max</span>
+            <span className="upload-types">PDF, DOCX, TXT, MD, PNG, JPG, WebP · 8 files max</span>
           </div>
           {files.length > 0 && <ul className="upload-list" aria-label="Selected source files">
             {files.map((file, index) => <li key={`${file.name}-${file.size}-${index}`}><span>{file.name}</span><button type="button" aria-label={`Remove ${file.name}`} onClick={() => setFiles((current) => current.filter((_, itemIndex) => itemIndex !== index))}>×</button></li>)}
           </ul>}
-          <p className="provider-notice">Uploads are sent to your configured AI providers for analysis.</p>
+          <p className="provider-notice">Your AI provider analyzes attachments. Antigravity uses them to refine your brief and plans public searches from your description.</p>
+          {capabilities && <p className="provider-notice">AI provider · {
+            ({ antigravity: "Antigravity CLI", amd: "AMD TokenLab", kimi: "Kimi", gemini: "Gemini" })[
+              capabilities.provider as "antigravity" | "amd" | "kimi" | "gemini"
+            ] ?? capabilities.provider
+          }</p>}
+          {capabilities?.public_search !== false && <label className="provider-notice">
+            <input type="checkbox" checked={searchPublic} onChange={(event) => setSearchPublic(event.target.checked)} />{" "}
+            Search public sources
+          </label>}
 
           <div className="composer-selects">
             <label htmlFor="video-style">Cinematic style

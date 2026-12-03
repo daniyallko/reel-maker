@@ -120,6 +120,9 @@
 .premiere-section-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 16px; }
 .premiere-section-heading h2, .premiere-script h2 { font: 500 20px Geist, sans-serif; }
 .premiere-script-text { max-height: 360px; overflow-y: auto; white-space: pre-wrap; color: var(--text-soft); font: 400 12px/1.75 "Geist Mono", monospace; }
+.studio-brief { margin-top: 1rem; border-top: 1px solid var(--chip-edge); padding-top: .75rem; }
+.studio-brief summary { cursor: pointer; font-size: .85rem; }
+.studio-brief p { margin-top: .5rem; white-space: pre-wrap; color: var(--text-soft); font-size: .85rem; line-height: 1.6; overflow-wrap: anywhere; }
 .premiere-sources { display: grid; gap: 16px; margin-top: 16px; }
 .premiere-sources li { color: var(--text-soft); font: 400 12px/1.55 "Geist Mono", monospace; }
 .premiere-sources li > span { margin-right: 8px; color: var(--muted); }
@@ -274,8 +277,6 @@
 
 .html-reel-viewport { position: relative; isolation: isolate; width: min(100%, 39.375dvh); aspect-ratio: 9 / 16; margin-inline: auto; border-radius: 10px; overflow: hidden; background: #09090c; container-type: inline-size; }
 .html-reel-viewport iframe { position: absolute; inset: 0; width: 1080px; height: 1920px; max-width: none; border: 0; transform-origin: top left; pointer-events: none; }
-.html-reel-caption { position: absolute; bottom: 12.76%; left: 7%; right: 7%; color: #fff; text-align: center; font-size: 7.22cqw; line-height: 1.22; font-weight: 700; overflow-wrap: anywhere; pointer-events: none; }
-.html-reel-caption span { background: #0d1015; padding: .08em .16em; box-decoration-break: clone; -webkit-box-decoration-break: clone; }
 .html-reel-loading { position: absolute; inset: auto 0 45%; text-align: center; color: #bfc4cc; font-size: .875rem; }
 .html-reel-controls, .html-reel-design { display: flex; gap: .65rem; align-items: center; flex-wrap: wrap; margin-block: .9rem .65rem; }
 .html-reel-controls output { color: #c5cad4; font-size: .75rem; }
@@ -290,6 +291,11 @@
 .html-reel-notes { display: grid; gap: .5rem; margin: 0; padding: 0; list-style: none; }
 .html-reel-notes li { padding: .5rem .65rem; border-left: 2px solid #dca76e; background: #ffffff09; overflow-wrap: anywhere; }
 .html-reel-notes span { font-size: .73rem; color: #c0c2cb; }
+.reel-scene-draft { display: grid; gap: .6rem; justify-items: start; margin-top: .6rem; }
+.reel-scene-draft p, .reel-scene-comparison figure { margin: 0; }
+.reel-scene-comparison { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr)); gap: .65rem; width: 100%; }
+.reel-scene-comparison figcaption { margin-bottom: .25rem; font-size: .8rem; }
+.reel-scene-comparison img { display: block; width: 100%; height: auto; border-radius: 4px; }
 .html-reel-page { min-height: 100dvh; background: #101116; color: #fff; padding: 1.25rem; }
 .html-reel-standalone { max-width: 540px; margin-inline: auto; }
 .html-reel-standalone h1 { margin-bottom: 1rem; font-size: clamp(1.35rem, 4vw, 2rem); }

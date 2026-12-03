@@ -10,10 +10,11 @@ const errors = [];
 try {
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
   page.on("pageerror", (error) => errors.push(error.message));
-  await page.goto(base, { waitUntil: "domcontentloaded" });
+  await page.goto(base, { waitUntil: "networkidle" });
   await page.getByLabel("Story, link, or description").waitFor({ timeout: 15000 });
   await page.getByRole("heading", { name: "Your story. Cut like a film." }).waitFor();
   await page.getByLabel("Story, link, or description").fill("https://example.com");
+  await page.waitForFunction(() => !document.querySelector("button[type=submit]")?.disabled);
   await page.getByLabel("Cinematic style").selectOption("tech_launch");
   await page.getByLabel("Narration voice").selectOption("Aoede");
   await page.getByLabel("Add source files").setInputFiles({ name: "evidence.txt", mimeType: "text/plain", buffer: Buffer.from("Portfolio evidence") });
@@ -22,7 +23,7 @@ try {
   await page.screenshot({ path: "test-results/link2reel-home.png" });
 
   await page.getByRole("button", { name: "Watch portfolio demo" }).click();
-  await page.waitForURL(/\/project\/[a-f0-9]+/);
+  await page.waitForURL(/\/project\/?\?id=[a-f0-9]+/);
   await page.getByRole("heading", { name: "Script + cited sources" }).waitFor({ timeout: 90000 });
   const trailer = page.locator("video[aria-label$='vertical motion video']");
   await page.waitForFunction(() => {
@@ -48,7 +49,7 @@ try {
   await page.getByRole("button", { name: "Copy script" }).click();
   await page.getByRole("status").waitFor();
 
-  const projectId = page.url().split("/").pop();
+  const projectId = new URL(page.url()).searchParams.get("id");
   const zip = await page.request.get(`${base}/api/studio/projects/${projectId}/download`);
   assert.equal(zip.status(), 200);
   assert.equal((await zip.body()).subarray(0, 2).toString(), "PK");
