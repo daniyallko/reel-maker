@@ -161,7 +161,7 @@ def build_studio_graph(provider, renderer: MotionRenderer, vision_director=None,
 
     async def visuals(state: StudioState) -> dict[str, Any]:
         events = state["events"]
-        await events.emit("nano_visuals", "running", "Directing scene assets and the cover…", 48)
+        await events.emit("nano_visuals", "running", "Preparing source visuals and the cover…", 48)
         fallback_start = len(getattr(getattr(provider, "fallback", None), "history", []))
         assets = await provider.generate_visuals(state["storyboard"], state["harvest"], state["project_dir"])
         await emit_fallback_history(events, "nano_visuals", provider, fallback_start, 56)

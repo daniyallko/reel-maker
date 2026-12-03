@@ -163,8 +163,239 @@ export interface StudioOutput {
   critique_scores?: Record<string, number>;
 }
 
-export type ReelClip = { id: string; scene_id: string; start: number; end: number };
+export type TrackLane = "footage" | "graphics" | "titles" | "narration" | "music" | "effects";
+
+export type ReelClip = {
+  id: string;
+  scene_id: string;
+  start: number;
+  end: number;
+  track?: TrackLane;
+  slip_frames?: number;
+  speed?: number;
+  speed_curve?: "constant" | "ease_in_out" | "ramp_in" | "ramp_out";
+  transition?: "inherit" | "cut" | "wipe" | "whip" | "dissolve";
+  independent_narration?: boolean;
+};
+
+export interface TimelineTrackItem {
+  id: string;
+  lane: TrackLane;
+  label: string;
+  start_frame: number;
+  end_frame: number;
+  asset_id?: string | null;
+  asset_version?: string | null;
+  speed: number;
+  gain: number;
+  transition: "none" | "cut" | "wipe" | "whip" | "dissolve";
+  locked: boolean;
+}
+
+export interface MaskKeyframe {
+  shape: "none" | "rounded" | "circle" | "rect" | "inset";
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  radius: number;
+}
+
+export interface RegionalMask {
+  opening: MaskKeyframe;
+  ending: MaskKeyframe;
+  easing: "linear" | "ease_in" | "ease_out" | "ease_in_out";
+}
+
+export type EmphasisStyle = "normal" | "measured" | "energized";
+
+export interface VoiceLineTake {
+  take_id: string;
+  created_at: number;
+  status: "approved" | "draft";
+  label: string;
+  text: string;
+  spoken_text: string;
+  pronunciation: Record<string, string>;
+  pause_ms: number;
+  emphasis: EmphasisStyle;
+  voice_scale: number;
+  duration_seconds: number;
+  relative_path: string;
+}
+
+export interface VoiceLineState {
+  shot_id: string;
+  approved_take_id: string;
+  original_text: string;
+  takes: VoiceLineTake[];
+}
+
+export interface VoiceAuditionManifest {
+  version: number;
+  lines: VoiceLineState[];
+}
+
 export type ReelStill = { frame: number; url: string };
+
+export interface CameraKeyframe {
+  focus_x: number;
+  focus_y: number;
+  zoom: number;
+  pan_x: number;
+  pan_y: number;
+}
+
+export interface CameraTreatment {
+  opening: CameraKeyframe;
+  ending: CameraKeyframe;
+  easing: "linear" | "ease_in" | "ease_out" | "ease_in_out";
+  accent_lift: number;
+}
+
+export type AssetCategory = "person" | "product" | "place" | "prop" | "look" | "footage" | "graphic";
+
+export interface LookSettings {
+  look_id?: string;
+  name: string;
+  font: "original" | "sans" | "serif" | "mono";
+  exposure: number;
+  contrast: number;
+  saturation: number;
+  temperature: number;
+  accent?: string;
+  background?: string;
+}
+
+export interface AssetDerivative {
+  kind: "original" | "thumb" | "preview" | "proxy";
+  relative_path: string;
+  media_type: string;
+  width?: number | null;
+  height?: number | null;
+  duration_seconds?: number | null;
+  byte_size: number;
+}
+
+export interface AssetVersion {
+  version: string;
+  created_at: number;
+  note: string;
+  original: AssetDerivative;
+  derivatives: AssetDerivative[];
+  look?: LookSettings | null;
+  sha256: string;
+}
+
+export interface ProjectAsset {
+  asset_id: string;
+  name: string;
+  category: AssetCategory;
+  tags: string[];
+  latest_version: string;
+  versions: AssetVersion[];
+}
+
+export interface AssetLibrary {
+  version: number;
+  assets: ProjectAsset[];
+}
+
+export interface ContinuityFinding {
+  code: string;
+  severity: "warning" | "error" | "info";
+  shot_ids: string[];
+  message: string;
+  suggestion: string;
+}
+
+export interface ContinuityPairSummary {
+  from_shot_id: string;
+  to_shot_id: string;
+  shared_subject_track: string;
+  shared_asset_ids: string[];
+  focus_delta: number;
+  cut_frame: number;
+}
+
+export interface ContinuityReport {
+  plan_revision: number;
+  edits_revision: number;
+  passed: boolean;
+  review_times: number[];
+  pairs: ContinuityPairSummary[];
+  findings: ContinuityFinding[];
+  factual_status: "verified" | "pending" | "none";
+  director_review: string;
+  reviewed_at?: number | null;
+}
+
+export interface ShotAssetRef {
+  asset_id: string;
+  version: string;
+  role: "primary" | "background" | "subject" | "foreground" | "reference" | "audio" | "look";
+  label: string;
+  url: string;
+  layer_order?: number;
+  opacity?: number;
+  mask?: "none" | "rounded" | "circle" | "inset";
+  region_mask?: RegionalMask | null;
+  parallax?: number | null;
+}
+
+export interface ShotContinuityRule {
+  subject_track: string;
+  direction: string;
+  eyeline: string;
+  carry_palette: boolean;
+}
+
+export interface ShotTake {
+  take_id: string;
+  created_at: number;
+  source: "initial" | "manual" | "antigravity" | "restored";
+  status: "approved" | "draft" | "rejected";
+  label: string;
+  note: string;
+  duration_frames: number;
+  extension_frames?: number;
+  treatment: CameraTreatment;
+  asset_refs: ShotAssetRef[];
+  look?: LookSettings | null;
+  spatial_recipe?: object | null;
+  review: string;
+  note_id?: string | null;
+}
+
+export interface ShotSpec {
+  shot_id: string;
+  purpose: string;
+  duration_frames: number;
+  headline: string;
+  narration: string;
+  visual_prompt: string;
+  transition: string;
+  locked: boolean;
+  approved_take_id: string;
+  asset_refs: ShotAssetRef[];
+  continuity: ShotContinuityRule;
+  takes: ShotTake[];
+  take_history: string[];
+}
+
+export interface ShotPlan {
+  version: number;
+  plan_revision: number;
+  fps: number;
+  title: string;
+  style: string;
+  voice: string;
+  bpm: number;
+  palette: Record<string, string>;
+  visual_style: string;
+  continuity: string;
+  shots: ShotSpec[];
+}
 export type ReelDesign = {
   font: "original" | "sans" | "serif" | "mono";
   music: "original" | "launch" | "tech_launch" | "deep_dive" | "roast" | "none";
@@ -172,7 +403,10 @@ export type ReelDesign = {
   music_gain: number;
   voice_gain: number;
   fade_frames: number;
+  ducking?: number;
+  cue_align?: boolean;
   clips: ReelClip[] | null;
+  tracks?: TimelineTrackItem[];
   caption_text: Record<number, string>;
   caption_timing: Record<number, [number, number]>;
 };
@@ -195,11 +429,16 @@ export interface ReelEditorData {
   undo?: ReelDesign[];
   redo?: ReelDesign[];
   captions: { id: number; start: number; end: number; text: string; estimated: boolean; source_offset: number }[];
-  clips: (ReelClip & { offset: number })[];
+  clips: (ReelClip & { offset: number; duration?: number; picture_frames?: number[] })[];
   source_clips: ReelClip[];
+  tracks?: TimelineTrackItem[];
   total_frames: number;
   audio_url: string;
   stills: ReelStill[];
+  shot_plan?: ShotPlan | null;
+  asset_library?: AssetLibrary | null;
+  continuity?: ContinuityReport | null;
+  voice_auditions?: VoiceAuditionManifest | null;
 }
 
 export interface SceneDraft {

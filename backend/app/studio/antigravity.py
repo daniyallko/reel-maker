@@ -209,14 +209,17 @@ class AntigravityProvider:
                         or key in {"GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_GENAI_USE_VERTEXAI", "CLOUDSDK_CONFIG"}})
         return env
 
-    async def generate(self, prompt, pictures=(), *, stage="plan", schema=None):
+    def _executable(self):
         configured = self.settings.antigravity_cli_path
         executable = shutil.which(os.path.expanduser(configured))
         if executable is None and configured == "agy":
             executable = shutil.which(str(Path.home() / ".local" / "bin" / "agy"))
         if executable is None:
             raise AntigravityError("setup", "Antigravity CLI was not found. Set ANTIGRAVITY_CLI_PATH.")
-        executable = str(Path(executable).resolve())
+        return str(Path(executable).resolve())
+
+    async def generate(self, prompt, pictures=(), *, stage="plan", schema=None):
+        executable = self._executable()
         text, director, vision = self.models
         model = vision if pictures else (director or text) if stage == "plan" or stage.startswith("motion") else text
         env = self._environment()
@@ -261,8 +264,13 @@ class AntigravityProvider:
             async for message in _messages(process):
                 if message.get("event") == "init":
                     actual = message.get("init", {}).get("model", "")
-                if message.get("event") == "step_update" and message.get("step_update", {}).get("step_type") == "tool_call":
-                    raise AntigravityError("permissions", "Antigravity attempted a tool call during text generation.")
+                if message.get("event") == "step_update":
+                    step = message.get("step_update") or {}
+                    agents = (step.get("subagent_info") or {}).get("subagents") or []
+                    media_tool = step.get("tool_name") in {"generate_image", "generate_video"}
+                    media_agent = any(item.get("type_name") == "image-generator" for item in agents)
+                    if step.get("step_type") == "tool_call" or media_tool or media_agent:
+                        raise AntigravityError("permissions", "Antigravity attempted a tool call during text generation.")
                 if message.get("event") == "result":
                     result = message.get("result", {})
                     process.stdin.close()

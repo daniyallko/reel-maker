@@ -3,6 +3,8 @@ from starlette.datastructures import Headers
 from starlette.exceptions import HTTPException
 from starlette.responses import JSONResponse
 
+from app.project_access import STUDIO_PROJECT
+
 
 class UploadBodyLimit:
     def __init__(self, app, settings):
@@ -13,7 +15,10 @@ class UploadBodyLimit:
         if scope["type"] != "http" or scope.get("method") != "POST":
             return await self.app(scope, receive, send)
         path = scope["path"].rstrip("/")
-        if path == "/api/studio/projects/inputs":
+        project = STUDIO_PROJECT.fullmatch(path)
+        if project and project[1] and project[3] == "assets":
+            limit = self.settings.studio_upload_mib * 1024 * 1024 + 64 * 1024
+        elif path == "/api/studio/projects/inputs":
             limit = self.settings.studio_upload_mib * 1024 * 1024
         elif path == "/api/projects":
             limit = self.settings.trailer_upload_mib * 1024 * 1024

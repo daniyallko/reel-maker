@@ -14,6 +14,8 @@ def sanitize_motion_html(html: str) -> str:
     soup = BeautifulSoup(html, "html.parser")
     for tag in soup.find_all(["iframe", "object", "embed", "link"]):
         tag.decompose()
+    for tag in soup.find_all("meta", attrs={"http-equiv": re.compile("^content-security-policy$", re.I)}):
+        tag.decompose()
     for tag in soup.find_all("script"):
         if tag.get("src"):
             tag.decompose()

@@ -32,6 +32,9 @@ def test_cleanup_enforces_age_and_preserves_saved_and_resumable_artifacts(tmp_pa
         f"saved/audio/waveform-{REVISION}.json",
         "saved/frames/frame-000001.png",
         f".studio-state/saved/exports/{REVISION}-{OWNER}.part.mp4",
+        f".studio-state/saved/shot-previews/{REVISION}-opening.webp",
+        f".studio-state/saved/image-clips/push-v1-{'e' * 64}.mp4",
+        "saved/assets/badge/.asset-upload-deadbeef/original.png",
     )]
     retained = [store(tmp_path, name, cutoff - 1) for name in (
         "saved/output/studio-output.json",
@@ -47,11 +50,13 @@ def test_cleanup_enforces_age_and_preserves_saved_and_resumable_artifacts(tmp_pa
         ".studio-state/unfinished.json",
         f".studio-state/saved/exports/inputs/{'c' * 64}.wav",
         ".studio-state/saved/scene-draft/candidate.html",
+        "saved/assets/badge/v1/original.png",
+        "saved/audio/lines/shot-1-voice-saved.wav",
     )]
     retained.append(store(tmp_path, f"saved/timeline-stills/{REVISION}/1.webp", cutoff + 1))
 
     preview = cleanup.cleanup_storage(tmp_path)
-    assert (preview.files, preview.bytes, preview.failures) == (5, 35, 0)
+    assert (preview.files, preview.bytes, preview.failures) == (8, 56, 0)
     assert all(path.is_file() for path in old)
     assert cleanup.cleanup_storage(tmp_path, apply=True) == preview
     assert not any(path.exists() for path in old)

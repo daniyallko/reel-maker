@@ -137,7 +137,7 @@ class Storyboard(BaseModel):
     title: str
     style: str
     voice: str
-    duration: float = Field(ge=30, le=40)
+    duration: float = Field(ge=18, le=40)
     bpm: int = Field(default=128, gt=0)
     scenes: list[StoryScene] = Field(min_length=4, max_length=8)
     sources: list[SourceCitation]
@@ -146,6 +146,8 @@ class Storyboard(BaseModel):
 
     @model_validator(mode="after")
     def valid_timeline(self):
+        if self.duration < 30 and not self.directed_motion:
+            raise ValueError("Standard reels must run for at least 30 seconds.")
         ids = [scene.id for scene in self.scenes]
         if len(ids) != len(set(ids)):
             raise ValueError("Scene IDs must be unique")

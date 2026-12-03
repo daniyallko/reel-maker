@@ -5,32 +5,78 @@ from typing import Literal
 
 from fastapi import APIRouter, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from app.config import get_settings
 from app.project_access import PROJECT_ID, ProjectGrant, can_stream, register_created_project, update_grant
 from app.schemas import ProjectStatus
+from app.studio.asset_library import (
+    AssetCategory,
+    AssetLibrary,
+    AssetVersion,
+    DerivativeKind,
+    LookSettings,
+    ProjectAsset,
+    add_visual_asset,
+    create_look_asset,
+    load_asset_library,
+    resolve_asset_file,
+)
+from app.studio.continuity import ContinuityReport, evaluate_shot_continuity, review_continuity_with_antigravity
 from app.studio.audio import MUSIC_BY_STYLE, MUSIC_DIR
 from app.studio.html_reel import (
     ReelDesign, ReelEdits, ReelExports, ReelNote, ReelNoteInput, add_note, editor_payload, frame_document,
-    has_motion, load_board, read_edits, resolve_note, write_json,
+    has_motion, load_timeline_source, read_edits, resolve_note, source_total_frames, write_json,
 )
 from app.studio.reel_stills import filmstrip
 from app.studio.reel_timeline import (
-    FPS, ReelClip, artifact_key, audio_revision, browser_audio, browser_audio_path, mixed_audio, resolve_clips, waveform,
+    FPS,
+    ReelClip,
+    TimelineTrackItem,
+    artifact_key,
+    audio_revision,
+    browser_audio,
+    browser_audio_path,
+    mixed_audio,
+    resolve_clips,
+    waveform,
 )
 from app.studio.schemas import StudioProjectSnapshot
 from app.studio.jobs import StudioJobManager
 from app.studio.sources import MAX_FILE_BYTES, MAX_TOTAL_BYTES
 from app.studio.renderer import SFX_FILES
-from app.studio.scene_revisions import SceneDraft, SceneRevisions
+from app.studio.scene_revisions import SceneDraft, SceneRevisions, draft_shot_take_with_antigravity
+from app.studio.shot_plan import (
+    ShotDraftInput,
+    ShotExtendInput,
+    ShotLockInput,
+    ShotPlan,
+    ShotTakeInput,
+    approve_shot_take,
+    capture_take_preview,
+    create_shot_take,
+    extend_shot_take,
+    load_shot_plan,
+    restore_shot_take,
+    set_shot_lock,
+)
 from app.studio.urls import sample_site_url
+from app.studio.voice_auditions import (
+    VoiceAuditionInput,
+    VoiceAuditionManifest,
+    approve_voice_line_take,
+    audition_voice_line,
+    load_voice_auditions,
+    resolve_voice_take_audio,
+)
 
 router = APIRouter(prefix="/api/studio")
 manager = StudioJobManager(get_settings())
 exports = ReelExports(inline=manager.settings.studio_export_worker == "inline")
 scene_revisions = SceneRevisions()
 mix_lane = asyncio.Lock()
+asset_lane = asyncio.Lock()
+voice_lane = asyncio.Lock()
 
 
 class StudioCreateRequest(BaseModel):
@@ -54,6 +100,8 @@ class StudioProjectSummary(BaseModel):
 
 class TimelineClip(ReelClip):
     offset: int
+    duration: int | None = None
+    picture_frames: list[int] = Field(default_factory=list)
 
 
 class TimelineCaption(BaseModel):
@@ -74,11 +122,29 @@ class EditorSnapshot(ReelEdits):
     can_edit: bool = True
     clips: list[TimelineClip]
     source_clips: list[ReelClip]
+    tracks: list[TimelineTrackItem] = []
     total_frames: int
     captions: list[TimelineCaption]
     claim_verification: Literal["verified", "pending", "legacy_review"]
     audio_url: str
     stills: list[TimelineStill]
+    shot_plan: ShotPlan | None = None
+    asset_library: AssetLibrary | None = None
+    continuity: ContinuityReport | None = None
+    voice_auditions: VoiceAuditionManifest | None = None
+
+
+class LookAssetInput(BaseModel):
+    name: str
+    look: LookSettings
+    asset_id: str | None = None
+    note: str = ""
+
+
+class AssetMutationResponse(BaseModel):
+    library: AssetLibrary
+    asset: ProjectAsset
+    version: AssetVersion
 
 
 class ExportStatus(BaseModel):
@@ -164,12 +230,47 @@ def reel_frame(project_id: str):
 @router.get("/projects/{project_id}/edit", response_model=EditorSnapshot)
 def reel_editor(project_id: str, request: Request):
     directory = editable_project(project_id).directory
-    board = load_board(directory)
+    source = load_timeline_source(directory)
     edits = read_edits(directory)
     actor = getattr(request.state, "actor", None)
-    payload = editor_payload(directory, board, edits)
+    payload = editor_payload(directory, source, edits)
     if actor is not None and not request.app.state.project_access.allows(project_id, actor, "edit", "studio"):
-        payload.update(can_edit=False, notes=[], undo=[], redo=[], motion_history=[])
+        shot_plan = payload.get("shot_plan")
+        if isinstance(shot_plan, dict):
+            shot_plan = {
+                **shot_plan,
+                "shots": [
+                    {
+                        **shot,
+                        "takes": [t for t in shot.get("takes", []) if t.get("take_id") == shot.get("approved_take_id")],
+                        "take_history": [],
+                    }
+                    for shot in shot_plan.get("shots", [])
+                ],
+            }
+        voice_auditions = payload.get("voice_auditions")
+        if isinstance(voice_auditions, dict):
+            voice_auditions = {
+                **voice_auditions,
+                "lines": [
+                    {
+                        **line,
+                        "takes": [t for t in line.get("takes", []) if t.get("take_id") == line.get("approved_take_id")],
+                    }
+                    for line in voice_auditions.get("lines", [])
+                ],
+            }
+        payload.update(
+            can_edit=False,
+            notes=[],
+            undo=[],
+            redo=[],
+            motion_history=[],
+            shot_plan=shot_plan,
+            voice_auditions=voice_auditions,
+            asset_library=None,
+            continuity=None,
+        )
     return payload
 
 
@@ -184,7 +285,7 @@ async def reel_stills(project_id: str, frames: str, font: Literal["original", "s
     if not re.fullmatch(r"\d{1,4}(,\d{1,4}){0,35}", frames):
         raise error(422, "Request up to 36 frame numbers.")
     indices = sorted(set(map(int, frames.split(","))))
-    if indices[-1] >= round(load_board(directory).duration * FPS):
+    if indices[-1] >= source_total_frames(load_timeline_source(directory)):
         raise error(422, "The requested frame is outside the reel.")
     return await filmstrip(directory, font, indices)
 
@@ -198,12 +299,12 @@ async def reel_mix(project_id: str, revision: str, format: Literal["wav", "aac"]
     path = directory / "audio" / f"mix-{revision}.wav"
     if not path.is_file():
         design = read_edits(directory).design
-        board = load_board(directory)
-        clips, total = resolve_clips(board, design)
-        if audio_revision(directory, design, clips, board.score, board.score_version) != revision:
+        source = load_timeline_source(directory)
+        clips, total = resolve_clips(source, design)
+        if audio_revision(directory, design, clips, source.score, source.score_version) != revision:
             raise error(404, "Audio mix not found.")
         async with mix_lane:
-            path = await asyncio.to_thread(mixed_audio, directory, board, design, clips, total, revision)
+            path = await asyncio.to_thread(mixed_audio, directory, source, design, clips, total, revision)
     headers = {"Cache-Control": "private, max-age=31536000, immutable"}
     if format == "aac":
         encoded = browser_audio_path(path)
@@ -225,12 +326,12 @@ async def reel_music_preview(project_id: str, revision: int):
         raise error(409, "Reload the latest edit before auditioning its score.")
     if stored.design.music == "none":
         raise error(422, "Choose a soundtrack to audition.")
-    board = load_board(directory)
-    clips, total = resolve_clips(board, stored.design)
+    source = load_timeline_source(directory)
+    clips, total = resolve_clips(source, stored.design)
     design = stored.design.model_copy(update={"voice_gain": 0, "music_gain": 0.6})
-    key = artifact_key("audition-v1", audio_revision(directory, design, clips, board.score, board.score_version))
+    key = artifact_key("audition-v1", audio_revision(directory, design, clips, source.score, source.score_version))
     async with mix_lane:
-        path = await asyncio.to_thread(mixed_audio, directory, board, design, clips, total, key, music_only=True)
+        path = await asyncio.to_thread(mixed_audio, directory, source, design, clips, total, key, music_only=True)
     return FileResponse(path, media_type="audio/wav", headers={"Cache-Control": "private, no-store"})
 
 
@@ -243,13 +344,13 @@ async def save_reel_design(project_id: str, design: ReelDesign, request: Request
     edits = read_edits(directory)
     if revision is not None and revision != edits.revision:
         raise error(409, "This reel changed in another tab. Reload to edit the latest version.")
-    board = load_board(directory)
+    source = load_timeline_source(directory)
     if action != "edit":
         stack = edits.undo if action == "undo" else edits.redo
         if not stack or stack[-1] != design:
             raise error(409, "The edit history has changed. Reload the latest revision.")
     try:
-        resolve_clips(board, design)
+        resolve_clips(source, design)
         if action == "undo":
             edits.undo.pop()
             edits.redo.append(edits.design)
@@ -261,7 +362,7 @@ async def save_reel_design(project_id: str, design: ReelDesign, request: Request
                 edits.redo.clear()
         edits.design = design
         edits.revision += 1
-        payload = editor_payload(directory, board, edits)
+        payload = editor_payload(directory, source, edits)
     except ValueError as exception:
         raise error(422, str(exception)) from exception
     write_json(directory / "reel-edits.json", edits)
@@ -325,7 +426,7 @@ async def apply_scene_draft(project_id: str, draft_id: str, revision: int):
         raise error(404, str(exception)) from exception
     except ValueError as exception:
         raise error(409, str(exception)) from exception
-    return editor_payload(directory, load_board(directory), edits)
+    return editor_payload(directory, load_timeline_source(directory), edits)
 
 
 @router.post("/projects/{project_id}/scene-draft/restore", response_model=EditorSnapshot)
@@ -335,7 +436,243 @@ async def restore_scene(project_id: str, revision: int):
         edits = scene_revisions.restore(directory, revision)
     except ValueError as exception:
         raise error(409, str(exception)) from exception
-    return editor_payload(directory, load_board(directory), edits)
+    return editor_payload(directory, load_timeline_source(directory), edits)
+
+
+@router.get("/projects/{project_id}/shots", response_model=ShotPlan)
+def get_shots(project_id: str):
+    return load_shot_plan(editable_project(project_id).directory)
+
+
+@router.post("/projects/{project_id}/shots/{shot_id}/takes", response_model=EditorSnapshot)
+def add_shot_take(project_id: str, shot_id: str, body: ShotTakeInput, revision: int):
+    directory = editable_project(project_id).directory
+    try:
+        plan, _take, edits = create_shot_take(
+            directory,
+            shot_id,
+            revision=revision,
+            treatment=body.treatment,
+            duration_frames=body.duration_frames,
+            label=body.label,
+            note=body.note,
+            asset_refs=body.asset_refs,
+            look=body.look,
+            approve=body.approve,
+        )
+    except LookupError as exception:
+        raise error(404, str(exception)) from exception
+    except (ValueError, PermissionError) as exception:
+        raise error(409, str(exception)) from exception
+    return editor_payload(directory, plan, edits)
+
+
+@router.post("/projects/{project_id}/shots/{shot_id}/takes/{take_id}/approve", response_model=EditorSnapshot)
+def approve_take(project_id: str, shot_id: str, take_id: str, revision: int):
+    directory = editable_project(project_id).directory
+    try:
+        plan, edits = approve_shot_take(directory, shot_id, take_id, revision=revision)
+    except LookupError as exception:
+        raise error(404, str(exception)) from exception
+    except (ValueError, PermissionError) as exception:
+        raise error(409, str(exception)) from exception
+    return editor_payload(directory, plan, edits)
+
+
+@router.post("/projects/{project_id}/shots/{shot_id}/restore", response_model=EditorSnapshot)
+def restore_take(project_id: str, shot_id: str, revision: int):
+    directory = editable_project(project_id).directory
+    try:
+        plan, edits = restore_shot_take(directory, shot_id, revision=revision)
+    except LookupError as exception:
+        raise error(404, str(exception)) from exception
+    except (ValueError, PermissionError) as exception:
+        raise error(409, str(exception)) from exception
+    return editor_payload(directory, plan, edits)
+
+
+@router.post("/projects/{project_id}/shots/{shot_id}/lock", response_model=EditorSnapshot)
+def lock_shot(project_id: str, shot_id: str, body: ShotLockInput, revision: int):
+    directory = editable_project(project_id).directory
+    try:
+        plan, edits = set_shot_lock(directory, shot_id, body.locked, revision=revision)
+    except LookupError as exception:
+        raise error(404, str(exception)) from exception
+    except ValueError as exception:
+        raise error(409, str(exception)) from exception
+    return editor_payload(directory, plan, edits)
+
+
+@router.post("/projects/{project_id}/shots/{shot_id}/draft", response_model=EditorSnapshot)
+async def draft_shot_take(project_id: str, shot_id: str, body: ShotDraftInput, revision: int):
+    job = editable_project(project_id)
+    try:
+        plan, _take, edits = await draft_shot_take_with_antigravity(
+            job, manager.settings, shot_id, body.note, revision=revision,
+        )
+    except LookupError as exception:
+        raise error(404, str(exception)) from exception
+    except (ValueError, PermissionError) as exception:
+        raise error(409, str(exception)) from exception
+    return editor_payload(job.directory, plan, edits)
+
+
+@router.get("/projects/{project_id}/shots/{shot_id}/takes/{take_id}/preview/{side}")
+async def shot_take_preview(project_id: str, shot_id: str, take_id: str, side: Literal["opening", "ending"]):
+    directory = editable_project(project_id).directory
+    try:
+        path = await capture_take_preview(directory, shot_id, take_id, side)
+    except LookupError as exception:
+        raise error(404, str(exception)) from exception
+    except TimeoutError as exception:
+        raise error(504, "The take preview timed out. Try again.") from exception
+    return FileResponse(path, media_type="image/webp", headers={"Cache-Control": "private, max-age=31536000, immutable"})
+
+
+@router.get("/projects/{project_id}/assets", response_model=AssetLibrary)
+def get_project_assets(project_id: str):
+    return load_asset_library(editable_project(project_id).directory)
+
+
+@router.post("/projects/{project_id}/assets", response_model=AssetMutationResponse)
+async def upload_project_asset(
+    project_id: str,
+    file: UploadFile = File(...),
+    name: str = Form(...),
+    category: AssetCategory = Form(default="product"),
+    asset_id: str | None = Form(default=None),
+    tags: str = Form(default=""),
+    note: str = Form(default=""),
+):
+    directory = editable_project(project_id).directory
+    max_bytes = max(1, manager.settings.studio_upload_mib) * 1024 * 1024
+    data = await file.read(max_bytes + 1)
+    if len(data) > max_bytes:
+        raise error(422, f"Uploaded asset exceeds the {manager.settings.studio_upload_mib} MB upload limit.")
+    tag_list = [item.strip() for item in tags.split(",") if item.strip()] if tags else []
+    try:
+        async with asset_lane:
+            library, asset, version = await asyncio.to_thread(
+                add_visual_asset, directory, name=name, category=category, content=data,
+                filename=file.filename or "asset.png", asset_id=asset_id, note=note, tags=tag_list, max_bytes=max_bytes,
+            )
+    except (ValueError, subprocess.SubprocessError) as exception:
+        if isinstance(exception, subprocess.SubprocessError):
+            raise error(422, "The footage could not be processed within the studio limits.") from exception
+        raise error(422, str(exception)) from exception
+    return AssetMutationResponse(library=library, asset=asset, version=version)
+
+
+@router.post("/projects/{project_id}/assets/looks", response_model=AssetMutationResponse)
+async def save_project_look(project_id: str, body: LookAssetInput):
+    directory = editable_project(project_id).directory
+    try:
+        async with asset_lane:
+            library, asset, version = await asyncio.to_thread(
+                create_look_asset, directory, name=body.name, look=body.look, asset_id=body.asset_id, note=body.note,
+            )
+    except ValueError as exception:
+        raise error(422, str(exception)) from exception
+    return AssetMutationResponse(library=library, asset=asset, version=version)
+
+
+@router.get("/projects/{project_id}/assets/{asset_id}/versions/{version}/content")
+def get_project_asset_content(
+    project_id: str,
+    asset_id: str,
+    version: str,
+    derivative: DerivativeKind = "original",
+):
+    directory = editable_project(project_id).directory
+    try:
+        path, media_type = resolve_asset_file(directory, asset_id, version, derivative=derivative)
+    except LookupError as exception:
+        raise error(404, str(exception)) from exception
+    return FileResponse(path, media_type=media_type, headers={"Cache-Control": "private, max-age=31536000, immutable"})
+
+
+@router.get("/projects/{project_id}/continuity", response_model=ContinuityReport)
+def get_project_continuity(project_id: str):
+    directory = editable_project(project_id).directory
+    return evaluate_shot_continuity(directory)
+
+
+@router.post("/projects/{project_id}/continuity/review", response_model=ContinuityReport)
+async def review_project_continuity(project_id: str):
+    job = editable_project(project_id)
+    try:
+        return await review_continuity_with_antigravity(job, manager.settings)
+    except ValueError as exception:
+        raise error(422, str(exception)) from exception
+
+
+@router.post("/projects/{project_id}/shots/{shot_id}/extend", response_model=EditorSnapshot)
+def extend_shot(project_id: str, shot_id: str, body: ShotExtendInput, revision: int):
+    directory = editable_project(project_id).directory
+    try:
+        plan, _take, edits = extend_shot_take(
+            directory,
+            shot_id,
+            revision=revision,
+            extra_frames=body.extra_frames,
+            note=body.note,
+        )
+    except LookupError as exception:
+        raise error(404, str(exception)) from exception
+    except (ValueError, PermissionError) as exception:
+        raise error(409, str(exception)) from exception
+    return editor_payload(directory, plan, edits)
+
+
+@router.get("/projects/{project_id}/voice", response_model=VoiceAuditionManifest)
+def get_project_voice(project_id: str):
+    return load_voice_auditions(editable_project(project_id).directory)
+
+
+@router.post("/projects/{project_id}/voice/lines/{shot_id}/audition", response_model=VoiceAuditionManifest)
+async def audition_project_voice_line(project_id: str, shot_id: str, body: VoiceAuditionInput):
+    directory = editable_project(project_id).directory
+    try:
+        async with voice_lane:
+            manifest, _take = await asyncio.to_thread(
+                audition_voice_line, directory, shot_id, text=body.text, pronunciation=body.pronunciation,
+                pause_ms=body.pause_ms, emphasis=body.emphasis, voice_scale=body.voice_scale, label=body.label,
+            )
+    except LookupError as exception:
+        raise error(404, str(exception)) from exception
+    except PermissionError as exception:
+        raise error(409, str(exception)) from exception
+    except ValueError as exception:
+        raise error(422, str(exception)) from exception
+    return manifest
+
+
+@router.post("/projects/{project_id}/voice/lines/{shot_id}/takes/{take_id}/approve", response_model=EditorSnapshot)
+async def approve_project_voice_line(project_id: str, shot_id: str, take_id: str, revision: int):
+    directory = editable_project(project_id).directory
+    try:
+        plan, _manifest, edits = await asyncio.to_thread(
+            approve_voice_line_take,
+            directory,
+            shot_id,
+            take_id,
+            revision=revision,
+        )
+    except LookupError as exception:
+        raise error(404, str(exception)) from exception
+    except (ValueError, PermissionError) as exception:
+        raise error(409, str(exception)) from exception
+    return editor_payload(directory, plan, edits)
+
+
+@router.get("/projects/{project_id}/voice/lines/{shot_id}/takes/{take_id}/audio")
+def get_project_voice_take_audio(project_id: str, shot_id: str, take_id: str):
+    directory = editable_project(project_id).directory
+    try:
+        path = resolve_voice_take_audio(directory, shot_id, take_id)
+    except LookupError as exception:
+        raise error(404, str(exception)) from exception
+    return FileResponse(path, media_type="audio/wav", headers={"Cache-Control": "private, max-age=31536000, immutable"})
 
 
 @router.post("/projects/{project_id}/exports", status_code=202, response_model=ExportStatus, response_model_exclude_none=True)

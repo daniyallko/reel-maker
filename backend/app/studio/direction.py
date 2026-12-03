@@ -5,6 +5,7 @@ from pydantic import BaseModel, Field
 
 from app.studio.motion_recipes import MotionRecipe
 from app.studio.schemas import ScoreDirection
+from app.studio.spatial import SpatialRecipe
 
 
 class ResearchIntent(BaseModel):
@@ -32,6 +33,7 @@ class DirectedShot(BaseModel):
     tone: Literal["neutral", "curious", "measured", "building", "reflective"] = "neutral"
     delivery: str = ""
     motion_recipe: MotionRecipe | None = None
+    spatial_recipe: SpatialRecipe | None = None
 
 
 class DirectedPlan(BaseModel):

@@ -40,6 +40,23 @@ dashboard = DashboardIdentity()
 
 
 @lru_cache(maxsize=4)
+def edit_lanes(loop):
+    return tuple(asyncio.Lock() for _ in range(64))
+
+
+@app.middleware("http")
+async def serialize_studio_edits(request: Request, call_next):
+    route = STUDIO_PROJECT.fullmatch(request.url.path.rstrip("/"))
+    if route and route[1] and route[3] and request.method in {"POST", "PUT", "PATCH"}:
+        action = route[3].split("/", 1)[0]
+        if action in {"edit", "shots", "voice", "notes", "scene-draft", "exports"}:
+            lanes = edit_lanes(asyncio.get_running_loop())
+            async with lanes[hash(route[2]) % len(lanes)]:
+                return await call_next(request)
+    return await call_next(request)
+
+
+@lru_cache(maxsize=4)
 def project_access(path):
     return ProjectAccess(path)
 
@@ -75,16 +92,25 @@ async def verify_deployed_origin(request: Request, call_next):
             )
             if not is_create:
                 level = ("owner" if action and action.startswith("grants") else
-                         "edit" if studio and action and action.startswith("scene-draft") else
+                         "edit" if studio and action and action.split("/", 1)[0] in {
+                             "scene-draft", "shots", "assets", "continuity", "voice", "music-preview",
+                         } else
                          "view" if request.method in {"GET", "HEAD"} else "edit")
                 if not await asyncio.to_thread(access.allows, project_id, actor, level, "studio" if studio else "trailer"):
                     return Response(status_code=404)
-            if is_create or request.method == "POST" and action in {"resume", "scene-draft"}:
+            if is_create or request.method == "POST" and (
+                action in {"resume", "scene-draft", "continuity/review"}
+                or (action and action.startswith("shots/") and action.endswith("/draft"))
+            ):
                 quota = ("generation", settings.generation_limit_hourly, 3600)
             elif request.method == "POST" and action == "exports":
                 quota = ("export", settings.export_limit_hourly, 3600)
-            elif request.method == "GET" and action == "stills":
+            elif request.method == "GET" and (action == "stills" or (action and "/preview/" in action and action.startswith("shots/"))):
                 quota = ("stills", settings.stills_limit_minute, 60)
+            elif request.method == "POST" and studio and action and (
+                action == "assets" or (action.startswith("voice/lines/") and action.endswith("/audition"))
+            ):
+                quota = ("studio-media", settings.generation_limit_hourly, 3600)
         elif path.startswith("/media/"):
             parts = request.url.path.split("/", 3)
             if len(parts) != 4:

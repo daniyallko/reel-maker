@@ -33,7 +33,7 @@ export function StudioPremiere({ output, sourceUrl, projectId }: { output: Studi
   }
 
   return (
-    <div className="glyph-page">
+    <div className={editable ? "glyph-page glyph-page-editor" : "glyph-page"}>
       {!editable && <>
         <GlyphCanvas species={species} settings={settings} />
         <GlyphTweaks settings={settings} onChange={(key, value) => setSettings((current) => ({ ...current, [key]: value }))} species={species} />

@@ -18,6 +18,9 @@ TIMELINE_FRAME = re.compile(r"\d+\.webp")
 TIMELINE_REVISION = re.compile(r"[0-9a-f]{20}")
 AUDIO_CACHE = re.compile(r"(?:score-[0-9a-f]{20}\.wav|waveform-[0-9a-f]{20}\.json)")
 RENDER_FRAME = re.compile(r"frame-\d{6}\.png")
+SHOT_PREVIEW = re.compile(r"[0-9a-f]{20}-(?:opening|ending)\.webp")
+IMAGE_CLIP = re.compile(r"(?:push-v1-[0-9a-f]{64}|tmp[a-z0-9_]{8})\.mp4")
+ASSET_WORK = re.compile(r"\.asset-upload-[a-z0-9_]{8}")
 logger = logging.getLogger(__name__)
 
 
@@ -88,12 +91,18 @@ def _export_parts(state: Path, now: float):
 def _candidates(root: Path, now: float):
     for project in _directories(root, PROJECT_ID):
         yield from _timeline_stills(project)
+        for asset in _directories(project / "assets", PROJECT_ID):
+            for staging in _directories(asset, ASSET_WORK):
+                yield from _entries(staging)
         yield from (path for path in _entries(project / "audio") if AUDIO_CACHE.fullmatch(path.name))
         if _complete_studio(project):
             yield from (path for path in _entries(project / "frames") if RENDER_FRAME.fullmatch(path.name))
     state = root / ".studio-state"
     if not state.is_symlink():
         yield from _export_parts(state, now)
+        for project in _directories(state, PROJECT_ID):
+            yield from (path for path in _entries(project / "shot-previews") if SHOT_PREVIEW.fullmatch(path.name))
+            yield from (path for path in _entries(project / "image-clips") if IMAGE_CLIP.fullmatch(path.name))
 
 
 def _expire(root: Path, candidates, cutoff: float, apply: bool) -> CleanupResult:

@@ -12,17 +12,35 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 from bs4 import BeautifulSoup
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from app.media.probe import media_duration
+from app.studio.asset_library import inline_local_assets, load_asset_library, resolve_asset_file
 from app.studio.audio import music_for_style
 from app.studio.cinematic import inline_script_json
 from app.studio.export_queue import ExportQueue, LEASE_SECONDS, WORKER_HEARTBEAT_SECONDS
 from app.studio.renderer import build_mix_command, caption_cues, stream_motion_to_ffmpeg, verify_studio_video, write_ass_captions
 from app.studio.reel_timeline import (
-    FPS, ReelDesign, _atomic_file, artifact_key, audio_revision, map_captions, mixed_audio, resolve_clips, source_clips,
+    FPS,
+    ReelDesign,
+    TimelineTrackItem,
+    _atomic_file,
+    artifact_key,
+    audio_revision,
+    map_captions,
+    mixed_audio,
+    resolve_clips,
+    resolve_tracks,
+    source_clips,
 )
 from app.studio.schemas import Storyboard, StudioAsset, StudioAudio, StudioOutput
+from app.studio.shot_plan import (
+    ShotPlan,
+    build_shot_plan_from_storyboard,
+    load_shot_plan,
+    save_shot_plan,
+    shot_plan_path,
+)
 from app.studio.urls import localize_motion_html
 
 FONT_FAMILIES = {"original": "", "sans": "Liberation Sans", "serif": "Liberation Serif", "mono": "Liberation Mono"}
@@ -91,13 +109,19 @@ def resolve_note(directory: Path, note_id: str, status: Literal["open", "resolve
 
 
 def has_motion(directory: Path) -> bool:
-    return all((directory / name).is_file() for name in ("motion.txt", "storyboard.json", "audio/narration.wav"))
+    return (
+        (directory / "motion.txt").is_file()
+        and (directory / "audio/narration.wav").is_file()
+        and ((directory / "storyboard.json").is_file() or shot_plan_path(directory).is_file())
+    )
 
 
 def prepare_reel(html: str, board: Storyboard, assets: list[StudioAsset], audio: StudioAudio,
                  directory: Path, quality_mode: str, **metadata) -> StudioOutput:
     (directory / "motion.txt").write_text(html, encoding="utf-8")
     write_json(directory / "storyboard.json", board)
+    if not shot_plan_path(directory).is_file():
+        save_shot_plan(directory, build_shot_plan_from_storyboard(board, html, assets=assets, directory=directory))
     (directory / "audio" / "durations.json").write_text(inline_script_json(audio.durations), encoding="utf-8")
     thumbnail = next((asset for asset in assets if asset.kind == "thumbnail"), assets[-1])
     project_id = directory.name
@@ -117,6 +141,16 @@ def prepare_reel(html: str, board: Storyboard, assets: list[StudioAsset], audio:
 
 def load_board(directory: Path) -> Storyboard:
     return Storyboard.model_validate_json((directory / "storyboard.json").read_text(encoding="utf-8"))
+
+
+def load_timeline_source(directory: Path) -> ShotPlan | Storyboard:
+    if shot_plan_path(directory).is_file():
+        return load_shot_plan(directory)
+    return load_board(directory)
+
+
+def source_total_frames(source: ShotPlan | Storyboard) -> int:
+    return source.total_frames if isinstance(source, ShotPlan) else round(source.duration * FPS)
 
 
 def load_durations(directory: Path, board: Storyboard) -> list[float]:
@@ -141,6 +175,12 @@ def reel_cues(directory, board):
 
 
 def editor_payload(directory, board, edits):
+    from app.studio.continuity import evaluate_shot_continuity
+    from app.studio.voice_auditions import load_voice_auditions
+
+    plan = board if isinstance(board, ShotPlan) else (
+        load_shot_plan(directory) if shot_plan_path(directory).is_file() else build_shot_plan_from_storyboard(board, directory=directory)
+    )
     clips, total = resolve_clips(board, edits.design)
     cues = reel_cues(directory, board)
     audio = audio_revision(directory, edits.design, clips, board.score, board.score_version)
@@ -151,19 +191,36 @@ def editor_payload(directory, board, edits):
     ):
         verification = "pending"
     stills = []
-    seeded_stills = [] if edits.motion_revision else sorted((directory / "audit").glob("frame-*.png"))
+    seeded_stills = [] if (edits.motion_revision or plan.plan_revision > 0) else sorted((directory / "audit").glob("frame-*.png"))
     for path in seeded_stills:
         match = re.fullmatch(r"frame-\d+-(\d+(?:\.\d+)?)\.png", path.name)
         if match:
             stills.append({"frame": round(float(match[1]) * FPS), "url": f"/media/{directory.name}/audit/{path.name}"})
     return {
         **edits.model_dump(), "clips": clips, "total_frames": total,
+        "tracks": resolve_tracks(board, edits.design, clips, total),
         "source_clips": [clip.model_dump() for clip in source_clips(board)],
         "captions": map_captions(cues, clips, edits.design),
         "claim_verification": verification,
         "audio_url": f"/api/studio/projects/{directory.name}/mix/{audio}?format=aac",
         "stills": stills,
+        "shot_plan": plan.model_dump(),
+        "asset_library": load_asset_library(directory).model_dump(),
+        "continuity": evaluate_shot_continuity(directory, plan, edits).model_dump(),
+        "voice_auditions": load_voice_auditions(directory).model_dump(),
     }
+
+
+TRANSITION_BRIDGE = """
+window.setReelTransition = (transition, localFrame) => {
+  const stage = document.getElementById('reel-picture') || document.getElementById('stage') || document.querySelector('.stage') || document.body;
+  if (!stage) return;
+  const p = Math.min(1, (localFrame + 1) / 8);
+  stage.style.opacity = p < 1 && transition === 'dissolve' ? String(0.35 + 0.65 * p) : '';
+  stage.style.translate = p < 1 && transition === 'whip' ? `${((1 - p) * 6).toFixed(2)}%` : '';
+  stage.style.clipPath = p < 1 && transition === 'wipe' ? `inset(0 ${((1 - p) * 100).toFixed(1)}% 0 0)` : '';
+};
+"""
 
 
 def mapped_motion(html, clips):
@@ -174,10 +231,16 @@ def mapped_motion(html, clips):
 (() => {{
   const sourceSeek = window.seekTo;
   const clips = {mapping};
+  {TRANSITION_BRIDGE}
   window.seekTo = (time) => {{
     const frame = Math.round(time * {FPS});
-    const clip = clips.find(c => frame < c.offset + c.end - c.start) ?? clips.at(-1);
-    return sourceSeek((clip.start + Math.min(clip.end - clip.start - 1, frame - clip.offset)) / {FPS});
+    const clip = clips.find(c => frame < c.offset + (c.duration ?? (c.end - c.start))) ?? clips.at(-1);
+    const clipDur = clip.duration ?? (clip.end - clip.start);
+    const localF = Math.max(0, Math.min(clipDur - 1, frame - clip.offset));
+    const mappedFrame = clip.picture_frames?.[localF] ?? Math.min(clip.end - 1, clip.start + localF);
+    const out = sourceSeek(mappedFrame / {FPS});
+    window.setReelTransition(clip.offset > 0 ? clip.transition : 'cut', localF);
+    return out;
   }};
 }})();
 """
@@ -242,7 +305,24 @@ window.setReelCaption = (text) => {
 """
 
 
-def styled_motion(html: str, design: ReelDesign, browser=False, captions=None) -> str:
+def timeline_overlays(directory: Path, design: ReelDesign) -> list[dict]:
+    overlays = []
+    for item in design.tracks:
+        if item.lane == "titles" and item.label.strip():
+            overlays.append(item.model_dump())
+        elif item.lane == "graphics" and item.asset_id:
+            try:
+                path, mime = resolve_asset_file(directory, item.asset_id, item.asset_version, derivative="preview")
+            except LookupError:
+                continue
+            if mime.startswith("image/"):
+                src = inline_local_assets(path.as_uri(), directory)
+                if src.startswith("data:"):
+                    overlays.append({**item.model_dump(), "src": src})
+    return overlays
+
+
+def styled_motion(html: str, design: ReelDesign, browser=False, captions=None, overlays=()) -> str:
     soup = BeautifulSoup(html, "html.parser")
     if soup.head is None:
         head = soup.new_tag("head")
@@ -254,10 +334,33 @@ def styled_motion(html: str, design: ReelDesign, browser=False, captions=None) -
         style_tag.string = CAPTION_STYLE
         soup.head.append(style_tag)
         script.string += CAPTION_BRIDGE
+    if overlays:
+        script.string += """
+const overlays = OVERLAYS;
+const overlayNodes = [];
+window.setReelOverlay = (time) => {
+  const frame = Math.round(time * 30);
+  for (const [index, overlay] of overlays.entries()) {
+    if (!overlayNodes[index]) {
+      const node = document.createElement(overlay.src ? 'img' : 'div');
+      if (overlay.src) {
+        node.src = overlay.src; node.alt = '';
+        node.style.cssText = 'position:fixed;z-index:970;top:520px;left:216px;width:648px;height:640px;object-fit:contain;pointer-events:none';
+      } else {
+        node.textContent = overlay.label;
+        node.style.cssText = 'position:fixed;z-index:980;top:420px;left:90px;right:90px;overflow-wrap:anywhere;padding:24px;background:#13161dee;color:#fff;text-align:center;font:700 54px/1.15 Arial,sans-serif;pointer-events:none';
+      }
+      node.dataset.reelOverlay = overlay.id;
+      document.body.append(node); overlayNodes[index] = node;
+    }
+    overlayNodes[index].hidden = !(frame >= overlay.start_frame && frame < overlay.end_frame);
+  }
+};
+""".replace("OVERLAYS", inline_script_json(overlays))
     if browser:
         for tag in soup.find_all("meta", attrs={"http-equiv": re.compile("^(content-security-policy|refresh)$", re.I)}):
             tag.decompose()
-        script.string += """
+        script.string += TRANSITION_BRIDGE + """
 window.addEventListener('message', (event) => {
   if (event.source !== parent || typeof window.seekTo !== 'function') return;
   if (event.data?.type === 'link2reel-ping') {
@@ -265,10 +368,12 @@ window.addEventListener('message', (event) => {
     return;
   }
   if (event.data?.type !== 'link2reel-frame') return;
-  const { time, font, notify, caption } = event.data;
+  const { time, font, notify, caption, transition, localFrame, editTime } = event.data;
   if (font !== selection) window.setReelFont(font);
   if (typeof time === 'number' && Number.isFinite(time)) {
     window.seekTo?.(time);
+    window.setReelTransition(transition, localFrame);
+    window.setReelOverlay?.(editTime);
     if ('caption' in event.data) window.setReelCaption(caption);
     if (notify) requestAnimationFrame(() => parent.postMessage({ type: 'link2reel-painted', time }, '*'));
   }
@@ -286,6 +391,7 @@ window.addEventListener('load', () => {
     seek(time);
     const cue = cues.find(c => time >= c.start && time < c.end);
     window.setReelCaption(cue?.text || '');
+    window.setReelOverlay?.(time);
   };
 })();""".replace("CUES", inline_script_json(captions))
         (soup.body or soup).append(render_captions)
@@ -300,19 +406,39 @@ window.addEventListener('load', () => {
 
 
 def frame_document(directory: Path) -> str:
-    html = load_motion(directory)
+    html = inline_local_assets(load_motion(directory), directory)
     html = localize_motion_html(html, directory, f"/media/{directory.name}")
-    return styled_motion(html, ReelDesign(), browser=True)
+    return styled_motion(html, ReelDesign(), browser=True, overlays=timeline_overlays(directory, read_edits(directory).design))
+
+
+def standalone_motion_document(directory: Path, design: ReelDesign | None = None) -> str:
+    """Build a self-contained HTML reel document sharing the editor/export frame mapping and captions."""
+    source = load_timeline_source(directory)
+    active_design = design if design is not None else read_edits(directory).design
+    clips, _total = resolve_clips(source, active_design)
+    captions = map_captions(reel_cues(directory, source), clips, active_design)
+    html = inline_local_assets(load_motion(directory), directory)
+    html = localize_motion_html(html, directory, f"/media/{directory.name}")
+    return styled_motion(mapped_motion(html, clips), active_design, captions=captions,
+                         overlays=timeline_overlays(directory, active_design))
 
 
 class ExportRequest(BaseModel):
     html: str
-    board: Storyboard
+    board: Storyboard | None = None
+    shot_plan: ShotPlan | None = None
+    overlays: list[dict] = Field(default_factory=list)
     design: ReelDesign
     cues: list[dict]
     durations: list[float]
     voice_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
     edited: bool
+
+    @model_validator(mode="after")
+    def require_timeline_source(self):
+        if self.board is None and self.shot_plan is None:
+            raise ValueError("Provide a storyboard or shot plan for export.")
+        return self
 
 
 @lru_cache(maxsize=8)
@@ -341,22 +467,35 @@ class ReelExports:
 
     def start(self, directory: Path, design: ReelDesign, edited=False):
         html = load_motion(directory)
-        board = load_board(directory)
+        plan = load_shot_plan(directory) if shot_plan_path(directory).is_file() else None
+        board = load_board(directory) if (directory / "storyboard.json").is_file() else None
+        source = plan or board
+        if source is None:
+            raise FileNotFoundError("Missing storyboard.json or shot-plan.json.")
         voice = directory / "audio/narration.wav"
-        with voice.open("rb") as source:
-            digest = hashlib.file_digest(source, "sha256").hexdigest()
-            request = ExportRequest(html=html, board=board, design=design, edited=edited,
-                                    cues=reel_cues(directory, board) if edited else [],
-                                    durations=[] if edited else load_durations(directory, board), voice_digest=digest)
+        with voice.open("rb") as source_file:
+            digest = hashlib.file_digest(source_file, "sha256").hexdigest()
+            use_edited = edited or board is None
+            request = ExportRequest(
+                html=html,
+                board=board,
+                shot_plan=plan,
+                overlays=timeline_overlays(directory, design),
+                design=design,
+                edited=edited,
+                cues=reel_cues(directory, source) if use_edited else [],
+                durations=[] if use_edited else load_durations(directory, source),
+                voice_digest=digest,
+            )
             payload = request.model_dump_json()
             revision = artifact_key("html-reel-v7", payload)
             if not self.path(directory, revision).is_file():
                 staged_voice = self._voice_path(directory, digest)
                 if not staged_voice.is_file():
-                    source.seek(0)
+                    source_file.seek(0)
                     def save_voice(path):
                         with path.open("wb") as target:
-                            shutil.copyfileobj(source, target)
+                            shutil.copyfileobj(source_file, target)
                     _atomic_file(staged_voice, save_voice)
                 export_queue(directory.parent).enqueue(directory.name, revision, payload)
                 if self.inline:
@@ -458,27 +597,35 @@ class ReelExports:
         captions = draft.with_suffix(".ass")
         destination.parent.mkdir(exist_ok=True)
         prepared = time.monotonic()
-        html, board, design = request.html, request.board, request.design
+        html, design = request.html, request.design
+        source = request.shot_plan or request.board
         voice = self._voice_path(directory, request.voice_digest)
         embedded = None
+        use_edited = request.edited or request.board is None
         try:
-            if request.edited:
-                clips, total = resolve_clips(board, design)
-                voice = await asyncio.to_thread(mixed_audio, directory, board, design, clips, total,
+            if use_edited:
+                clips, total = resolve_clips(source, design)
+                voice = await asyncio.to_thread(mixed_audio, directory, source, design, clips, total,
                                                 artifact_key("export-mix", revision), source_audio=voice)
                 embedded = map_captions(request.cues, clips, design)
                 html = mapped_motion(html, clips)
-                board = board.model_copy(update={"duration": total / FPS})
+                board = source.model_copy(update={"duration": total / FPS}) if isinstance(source, Storyboard) else Storyboard.model_construct(
+                    title=source.title, style=source.style, voice=source.voice, duration=total / FPS,
+                    bpm=source.bpm, scenes=source.to_scenes(), sources=source.sources, speech_style=source.speech_style,
+                    directed_motion=source.directed_motion, score=source.score, score_version=source.score_version,
+                    claim_verification=source.claim_verification,
+                )
                 command = build_mix_command(directory, board, voice, None, captions, draft, piped=True,
                                             mixed=True, embedded_captions=True)
             else:
+                board = request.board
                 write_ass_captions(board, request.durations, captions, font=FONT_FAMILIES[design.font])
                 track = None if design.music == "none" else music_for_style(board.style if design.music == "original" else design.music)
                 command = build_mix_command(directory, board, voice, track, captions, draft, piped=True)
             encode_started = time.monotonic()
-            await stream_motion_to_ffmpeg(styled_motion(html, design, captions=embedded), directory, board, command)
+            await stream_motion_to_ffmpeg(styled_motion(html, design, captions=embedded, overlays=request.overlays), directory, board, command)
             qa_started = time.monotonic()
-            if request.edited:
+            if use_edited:
                 muted = design.voice_gain == 0 and (design.music == "none" or design.music_gain == 0)
                 qa = await asyncio.to_thread(verify_studio_video, draft, board.duration, allow_silence=muted)
             else:

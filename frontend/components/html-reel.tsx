@@ -1,12 +1,14 @@
 "use client";
 
-import { ArrowSquareOut, DownloadSimple, Pause, Play } from "@phosphor-icons/react";
+import { ArrowSquareOut, DownloadSimple, Pause, Play, SlidersHorizontal } from "@phosphor-icons/react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiError, applySceneDraft, draftScene, getProject, getReelEditor, getReelExport, getReelWaveform, getSceneDraft, restoreSceneMotion, saveReelDesign, saveReelNote, setReelNoteStatus, startReelExport } from "@/lib/api";
 import type { ReelClip, ReelDesign, ReelEditorData, ReelExport, SceneDraft, StudioOutput } from "@/lib/types";
-import { clipAt, clock, FPS, ReelFilmstrip, sourceFrame } from "./reel-filmstrip";
+import { clipAt, clipDuration, clock, FPS, ReelFilmstrip, sourceFrame } from "./reel-filmstrip";
+import { ShotInspector } from "./shot-inspector";
+import { ReelTrackTools } from "./reel-track-tools";
 
-function ReelPlayer({ id, output, editor, frame, onFrame, standalone, selected, onSelect, waveform, jump, clearJump }: {
+function ReelPlayer({ id, output, editor, frame, onFrame, standalone, selected, onSelect, waveform, jump, clearJump, mobileSheetOpen, onToggleMobileSheet, hasShotInspector }: {
   id: string;
   output: StudioOutput;
   editor: ReelEditorData;
@@ -18,6 +20,9 @@ function ReelPlayer({ id, output, editor, frame, onFrame, standalone, selected, 
   waveform: number[];
   jump: { frame: number } | null;
   clearJump: () => void;
+  mobileSheetOpen: boolean;
+  onToggleMobileSheet: () => void;
+  hasShotInspector: boolean;
 }) {
   const viewport = useRef<HTMLDivElement>(null);
   const iframe = useRef<HTMLIFrameElement>(null);
@@ -38,7 +43,7 @@ function ReelPlayer({ id, output, editor, frame, onFrame, standalone, selected, 
 
   useEffect(() => {
     const target = viewport.current;
-    if (!target) return;
+    if (!target || typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(([entry]) => setScale(entry.contentRect.width / 1080));
     observer.observe(target);
     return () => observer.disconnect();
@@ -76,11 +81,14 @@ function ReelPlayer({ id, output, editor, frame, onFrame, standalone, selected, 
     const time = sourceFrame(editor, target) / FPS;
     const editTime = target / FPS;
     const caption = editor.captions.find((cue) => editTime >= cue.start && editTime < cue.end)?.text ?? "";
-    const key = `${time}/${design.font}/${notify}/${caption}`;
+    const clip = clipAt(editor, target);
+    const transition = clip.offset > 0 ? clip.transition : "cut";
+    const localFrame = target - clip.offset;
+    const key = `${target}/${time}/${transition}/${design.font}/${notify}/${caption}`;
     if (sentFrame.current === key) return;
     sentFrame.current = key;
     sentAt.current = notify ? { time, started: performance.now() } : null;
-    iframe.current?.contentWindow?.postMessage({ type: "link2reel-frame", time, font: design.font, notify, caption }, "*");
+    iframe.current?.contentWindow?.postMessage({ type: "link2reel-frame", time, editTime, font: design.font, notify, caption, transition, localFrame }, "*");
   }, [ready, editor, design.font]);
 
   useEffect(() => {
@@ -189,9 +197,35 @@ function ReelPlayer({ id, output, editor, frame, onFrame, standalone, selected, 
       </div>
       {standalone ? <input className="html-reel-scrubber" type="range" min={0} max={maximum} value={frame} step={1}
         aria-label="Scrub reel frame" aria-valuetext={`Frame ${frame + 1}, ${clock(frame)}`}
-        onChange={(event) => seek(Number(event.target.value))} /> : (
+        onChange={(event) => seek(Number(event.target.value))} /> : <>
         <ReelFilmstrip id={id} editor={editor} output={output} frame={frame} onSeek={seek} selected={selected} onSelect={onSelect} waveform={waveform} />
-      )}
+        <div className="mobile-playhead-dock" role="region" aria-label="Quick playhead bar">
+          <div className="mobile-playhead-row">
+            <button type="button" className="btn btn-primary" disabled={!ready} onClick={togglePlayback} aria-label={playing ? "Pause playback" : "Play reel"}>
+              {playing ? <Pause size={15} aria-hidden="true" /> : <Play size={15} aria-hidden="true" />}
+            </button>
+            <button type="button" className="btn btn-secondary" aria-label="Step back one frame" disabled={frame === 0} onClick={() => seek(frame - 1)}>−1</button>
+            <button type="button" className="btn btn-secondary" aria-label="Step forward one frame" disabled={frame === maximum} onClick={() => seek(frame + 1)}>+1</button>
+            <output className="mono">{clock(frame)}</output>
+            {hasShotInspector && (
+              <button type="button" className="btn btn-secondary" aria-expanded={mobileSheetOpen} onClick={onToggleMobileSheet}>
+                <SlidersHorizontal size={15} aria-hidden="true" /> {mobileSheetOpen ? "Hide shot" : "Shot controls"}
+              </button>
+            )}
+          </div>
+          <input
+            className="html-reel-scrubber"
+            type="range"
+            min={0}
+            max={maximum}
+            value={frame}
+            step={1}
+            aria-label="Quick playhead scrubber"
+            aria-valuetext={`Frame ${frame + 1}, ${clock(frame)}`}
+            onChange={(event) => seek(Number(event.target.value))}
+          />
+        </div>
+      </>}
     </div>
   );
 }
@@ -204,11 +238,13 @@ function ClipTools({ editor, frame, selected, disabled, update, waveform }: {
   update: (design: ReelDesign) => void;
   waveform: number[];
 }) {
-  const active = editor.clips.find((clip) => clip.id === selected) ?? clipAt(editor, frame);
-  const index = editor.clips.indexOf(active);
+  const resolved = editor.clips.find((clip) => clip.id === selected) ?? clipAt(editor, frame);
+  const index = editor.clips.indexOf(resolved);
+  const rawClips = editor.design.clips ?? editor.source_clips;
+  const active = rawClips[index];
   const source = editor.source_clips.find((clip) => clip.scene_id === active.scene_id)!;
-  const position = active.start + frame - active.offset;
-  const canCut = position > active.start && position < active.end;
+  const position = sourceFrame(editor, frame) - (resolved.slip_frames ?? 0);
+  const canCut = clipAt(editor, frame).id === resolved.id && position > active.start && position < active.end;
   const cue = editor.captions.find((item) => item.start <= frame / FPS && item.end > frame / FPS);
   const [caption, setCaption] = useState(cue?.text ?? "");
   const [captionStart, setCaptionStart] = useState("");
@@ -221,15 +257,29 @@ function ClipTools({ editor, frame, selected, disabled, update, waveform }: {
   }, [cue?.id, cue?.text, cue?.start, cue?.end]);
 
   function setClips(clips: ReelClip[]) {
-    update({ ...editor.design, clips: clips.map(({ id, scene_id, start, end }) => ({ id, scene_id, start, end })) });
+    update({
+      ...editor.design,
+      clips: clips.map(({ id, scene_id, start, end, track, slip_frames, speed, speed_curve, transition, independent_narration }) => ({
+        id,
+        scene_id,
+        start,
+        end,
+        ...(track ? { track } : {}),
+        ...(slip_frames ? { slip_frames } : {}),
+        ...(speed && speed !== 1 ? { speed } : {}),
+        ...(speed_curve && speed_curve !== "constant" ? { speed_curve } : {}),
+        ...(transition && transition !== "inherit" ? { transition } : {}),
+        ...(independent_narration === false ? { independent_narration } : {}),
+      })),
+    });
   }
 
   function replace(...next: ReelClip[]) {
-    setClips([...editor.clips.slice(0, index), ...next, ...editor.clips.slice(index + 1)]);
+    setClips([...rawClips.slice(0, index), ...next, ...rawClips.slice(index + 1)]);
   }
 
   function move(direction: number) {
-    const next = [...editor.clips];
+    const next = [...rawClips];
     next.splice(index, 1);
     next.splice(index + direction, 0, active);
     setClips(next);
@@ -247,8 +297,17 @@ function ClipTools({ editor, frame, selected, disabled, update, waveform }: {
     if (next !== active[edge]) replace({ ...active, [edge]: next });
   }
 
+  const cutsNarration = active.independent_narration !== false && clipDuration(resolved) < active.end - active.start &&
+    waveform.slice(active.start + clipDuration(resolved), active.end).some((peak) => peak > 0.035);
   const trimsSpeech = (active.start > source.start && (waveform[active.start] ?? 0) > 0.035) ||
     (active.end < source.end && (waveform[active.end - 1] ?? 0) > 0.035);
+
+  function captionSourceTime(time: number, offset: number) {
+    const clip = clipAt(editor, frame);
+    if (clip.independent_narration !== false || !clip.picture_frames?.length) return time + offset;
+    const local = Math.max(0, Math.round(time * FPS) - clip.offset);
+    return (clip.picture_frames[local] ?? clip.end) / FPS;
+  }
 
   return (
     <fieldset className="reel-edit-panel" disabled={disabled}>
@@ -258,7 +317,7 @@ function ClipTools({ editor, frame, selected, disabled, update, waveform }: {
           onClick={() => replace({ ...active, end: position }, { ...active, id: crypto.randomUUID(), start: position })}>Split at playhead</button>
         <button className="btn btn-secondary" disabled={index === 0} onClick={() => move(-1)}>Move left</button>
         <button className="btn btn-secondary" disabled={index === editor.clips.length - 1} onClick={() => move(1)}>Move right</button>
-        <button className="btn btn-secondary" disabled={editor.total_frames - (active.end - active.start) < FPS} onClick={() => replace()}>Delete clip</button>
+        <button className="btn btn-secondary" disabled={editor.total_frames - clipDuration(resolved) < FPS} onClick={() => replace()}>Delete clip</button>
       </div>
       <div className="reel-trim">
         <label>Trim in · {clock(active.start)}
@@ -273,13 +332,75 @@ function ClipTools({ editor, frame, selected, disabled, update, waveform }: {
         </label>
       </div>
       <label className="reel-snap"><input type="checkbox" checked={snap} onChange={(event) => setSnap(event.target.checked)} /> Snap trims to nearby quiet frames</label>
+      <div className="reel-edit-actions">
+        <label>
+          Clip slip ({active.slip_frames ?? 0}f)
+          <input
+            type="range"
+            aria-label="Clip slip"
+            key={`${active.id}-slip-${active.slip_frames ?? 0}`}
+            min={source.start - active.start}
+            max={source.end - active.end}
+            step={1}
+            defaultValue={active.slip_frames ?? 0}
+            disabled={source.start === active.start && source.end === active.end}
+            onPointerUp={(event) => replace({ ...active, slip_frames: Number(event.currentTarget.value) })}
+            onKeyUp={(event) => replace({ ...active, slip_frames: Number(event.currentTarget.value) })}
+          />
+        </label>
+        <label>
+          Visual speed
+          <select
+            aria-label="Clip visual speed"
+            value={String(active.speed ?? 1)}
+            onChange={(event) => replace({ ...active, speed: Number(event.target.value) })}
+          >
+            <option value="0.5">0.5×</option>
+            <option value="0.75">0.75×</option>
+            <option value="1">1×</option>
+            <option value="1.5">1.5×</option>
+            <option value="2">2×</option>
+          </select>
+        </label>
+        <label>
+          Speed curve
+          <select
+            aria-label="Clip speed curve"
+            value={active.speed_curve ?? "constant"}
+            onChange={(event) => replace({ ...active, speed_curve: event.target.value as ReelClip["speed_curve"] })}
+          >
+            <option value="constant">Linear</option>
+            <option value="ease_in_out">Smooth ramp</option>
+            <option value="ramp_in">Ramp in</option>
+            <option value="ramp_out">Ramp out</option>
+          </select>
+        </label>
+        <label>
+          Cut transition
+          <select
+            aria-label="Cut transition"
+            value={active.transition ?? "inherit"}
+            onChange={(event) => replace({ ...active, transition: event.target.value as ReelClip["transition"] })}
+          >
+            <option value="inherit">Shot default</option>
+            <option value="cut">Hard cut</option>
+            <option value="wipe">Wipe</option>
+            <option value="whip">Whip pan</option>
+            <option value="dissolve">Dissolve</option>
+          </select>
+        </label>
+        <label><input type="checkbox" checked={active.independent_narration !== false}
+          onChange={(event) => replace({ ...active, independent_narration: event.target.checked })} /> Keep narration at natural speed</label>
+      </div>
       {trimsSpeech && <p className="reel-trim-warning" role="status">A trim lands within audible speech.</p>}
+      {cutsNarration && <p className="reel-trim-warning" role="status">Some narration extends beyond the shortened clip.</p>}
       {cue && <form className="reel-caption-edit" onSubmit={(event) => {
         event.preventDefault();
         const changed = captionStart !== cue.start.toFixed(3) || captionEnd !== cue.end.toFixed(3);
-        const timing = changed ? { ...editor.design.caption_timing, [cue.id]: [
-          Math.max(0, Number(captionStart) + cue.source_offset), Number(captionEnd) + cue.source_offset,
-        ] as [number, number] } : editor.design.caption_timing;
+        const start = Math.max(0, captionSourceTime(Number(captionStart), cue.source_offset));
+        const end = captionSourceTime(Number(captionEnd), cue.source_offset);
+        if (changed && start >= end) return;
+        const timing = changed ? { ...editor.design.caption_timing, [cue.id]: [start, end] as [number, number] } : editor.design.caption_timing;
         update({ ...editor.design, caption_timing: timing, caption_text: { ...editor.design.caption_text, [cue.id]: caption } });
       }}>
         <label>Caption at playhead {cue.estimated && <small>Estimated timing</small>}
@@ -317,9 +438,11 @@ export function HtmlReel({ id, output, standalone = false }: { id: string; outpu
   const [sceneDraft, setSceneDraft] = useState<SceneDraft | null>(null);
   const [sceneAccess, setSceneAccess] = useState(false);
   const [workingScene, setWorkingScene] = useState(false);
+  const [mobileSheetOpen, setMobileSheetOpen] = useState(false);
   const canDraftScene = !standalone && Boolean(editor && editor.can_edit !== false) && output.production_provider === "Antigravity CLI";
   const sceneDrafting = sceneDraft?.status === "drafting";
   const activeClip = editor?.clips.find((clip) => clip.id === selected) ?? (editor ? clipAt(editor, frame) : undefined);
+  const hasShotInspector = Boolean(!standalone && editor && editor.can_edit !== false && editor.shot_plan?.shots?.length);
 
   useEffect(() => {
     let active = true;
@@ -328,12 +451,13 @@ export function HtmlReel({ id, output, standalone = false }: { id: string; outpu
     return () => { active = false; };
   }, [id]);
 
+  const waveformSource = editor?.audio_url;
   useEffect(() => {
-    if (standalone) return;
+    if (standalone || !waveformSource) return;
     let active = true;
     getReelWaveform(id).then((value) => { if (active) setWaveform(value); }).catch(() => {});
     return () => { active = false; };
-  }, [id, standalone]);
+  }, [id, standalone, waveformSource]);
 
   useEffect(() => {
     if (standalone) return;
@@ -518,22 +642,54 @@ export function HtmlReel({ id, output, standalone = false }: { id: string; outpu
     <div className={standalone ? "html-reel-standalone" : "html-reel-editor"}>
       {standalone && <h1>{output.title}</h1>}
       {!editor && !error && <p role="status">Loading the reel…</p>}
-      {editor && <ReelPlayer key={`${id}:${editor.motion_revision ?? "original"}`} id={id} output={output} editor={editor} frame={frame} onFrame={setFrame}
-        standalone={standalone} selected={activeClip?.id ?? ""} onSelect={setSelected} waveform={waveform} jump={jump} clearJump={clearJump} />}
+      {editor && <ReelPlayer key={`${id}:${editor.motion_revision ?? "original"}:${JSON.stringify(editor.design.tracks ?? [])}`} id={id} output={output} editor={editor} frame={frame} onFrame={setFrame}
+        standalone={standalone} selected={activeClip?.id ?? ""} onSelect={setSelected} waveform={waveform} jump={jump} clearJump={clearJump}
+        mobileSheetOpen={mobileSheetOpen} onToggleMobileSheet={() => setMobileSheetOpen((open) => !open)} hasShotInspector={hasShotInspector} />}
       {editor && !standalone && editor.can_edit !== false && <div className="html-reel-tools">
+        <nav className="inspector-jump-bar" aria-label="Inspector sections">
+          {editor.shot_plan?.shots?.length ? <a href="#inspector-shots">Shots</a> : null}
+          <a href="#inspector-clips">Clips & captions</a>
+          <a href="#inspector-audio">Look & audio</a>
+          <a href="#inspector-notes">Notes</a>
+        </nav>
         {editor.claim_verification === "pending" && output.claim_verification === "verified" &&
-          <p role="status">Edited captions need claim review.</p>}
+          <p role="status">Edited narration or captions need claim review.</p>}
         <a className="btn btn-secondary" href={`/project/play/?id=${encodeURIComponent(id)}`} target="_blank" rel="noopener">
           <ArrowSquareOut size={18} aria-hidden="true" /> Open HTML in new tab
         </a>
-        <div className="reel-edit-actions">
+        {editor.shot_plan && editor.shot_plan.shots.length > 0 && (
+          <ShotInspector
+            id={id}
+            editor={editor}
+            shotPlan={editor.shot_plan}
+            activeShotId={activeClip?.scene_id ?? editor.shot_plan.shots[0].shot_id}
+            disabled={savingDesign || savingNote || workingScene}
+            canDraftAi={canDraftScene && sceneAccess}
+            mobileSheetOpen={mobileSheetOpen}
+            onCloseMobileSheet={() => setMobileSheetOpen(false)}
+            onSelectShot={(shotId, startFrame) => {
+              const clip = editor.clips.find((item) => item.scene_id === shotId);
+              if (clip) setSelected(clip.id);
+              setJump({ frame: startFrame });
+            }}
+            onJumpToFrame={(targetFrame) => setJump({ frame: targetFrame })}
+            onEditorChange={(next) => {
+              setEditor(next);
+              setFrame((current) => Math.min(current, next.total_frames - 1));
+              setJob((current) => (current?.status === "rendering" ? current : null));
+            }}
+            onError={setError}
+          />
+        )}
+        <div className="reel-edit-actions" id="inspector-clips">
           <button className="btn btn-secondary" disabled={savingDesign || !editor.undo?.length}
             onClick={() => { const design = editor.undo?.at(-1); if (design) void updateDesign(design, "undo"); }}>Undo</button>
           <button className="btn btn-secondary" disabled={savingDesign || !editor.redo?.length}
             onClick={() => { const design = editor.redo?.at(-1); if (design) void updateDesign(design, "redo"); }}>Redo</button>
         </div>
         <ClipTools editor={editor} frame={frame} selected={activeClip?.id ?? ""} disabled={savingDesign || savingNote} update={updateDesign} waveform={waveform} />
-        <div className="html-reel-design">
+        <ReelTrackTools editor={editor} frame={frame} disabled={savingDesign || savingNote || workingScene} update={updateDesign} />
+        <div className="html-reel-design" id="inspector-audio">
           <div><label htmlFor="reel-font">Font</label><select id="reel-font" disabled={savingDesign} value={editor.design.font} onChange={(e) =>
             updateDesign({ ...editor.design, font: e.target.value as ReelDesign["font"] })}>
             <option value="original">Original</option><option value="sans">Sans serif</option>
@@ -563,10 +719,18 @@ export function HtmlReel({ id, output, standalone = false }: { id: string; outpu
             onChange={(event) => updateDesign({ ...editor.design, fade_frames: Number(event.target.value) })}>
             <option value={0}>Off</option><option value={12}>0.4 s</option><option value={24}>0.8 s</option><option value={45}>1.5 s</option>
           </select></label>
+          <label>Duck beneath speech ({Math.round((editor.design.ducking ?? 0.32) * 100)}%)
+            <input type="range" aria-label="Music ducking" min={0.15} max={0.9} step={0.05}
+              key={`duck-${editor.design.ducking ?? 0.32}`}
+              defaultValue={editor.design.ducking ?? 0.32} disabled={savingDesign || editor.design.music === "none"}
+              onPointerUp={(event) => updateDesign({ ...editor.design, ducking: Number(event.currentTarget.value) })}
+              onKeyUp={(event) => updateDesign({ ...editor.design, ducking: Number(event.currentTarget.value) })} /></label>
+          <label className="reel-snap"><input type="checkbox" checked={editor.design.cue_align ?? true} disabled={savingDesign || editor.design.music === "none"}
+            onChange={(event) => updateDesign({ ...editor.design, cue_align: event.target.checked })} /> Align score cues to cuts</label>
         </div>
         {audition && editor.design.music !== "none" && <audio controls preload="none" aria-label="Music only"
           src={`/api/studio/projects/${encodeURIComponent(id)}/music-preview?revision=${editor.revision}`} />}
-        <form onSubmit={addNote} className="html-reel-note">
+        <form onSubmit={addNote} className="html-reel-note" id="inspector-notes">
           <label htmlFor="reel-note">Suggest an edit at frame {frame + 1}</label>
           <textarea id="reel-note" rows={2} maxLength={2000} value={draft} onChange={(e) => setDraft(e.target.value)} />
           <button className="btn btn-secondary" disabled={!draft.trim() || savingNote || savingDesign}>Save suggestion</button>
@@ -574,7 +738,8 @@ export function HtmlReel({ id, output, standalone = false }: { id: string; outpu
         {editor.notes.length > 0 && <ul className="html-reel-notes">
           {editor.notes.map((note) => {
             const clip = editor.clips.find((item) => item.start <= note.frame && item.end > note.frame);
-            const position = clip ? clip.offset + note.frame - clip.start : null;
+            const local = clip?.picture_frames?.findIndex((sample) => sample >= note.frame);
+            const position = clip ? clip.offset + (local !== undefined && local >= 0 ? local : note.frame - clip.start) : null;
             const draft = sceneDraft?.note_id === note.id ? sceneDraft : null;
             return <li key={note.id}>
               {position === null ? <span>Trimmed out</span> : <button className="mono" onClick={() => setJump({ frame: position })}>{clock(position)} · Frame {position + 1}</button>}

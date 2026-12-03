@@ -34,7 +34,7 @@
 
 * { margin: 0; box-sizing: border-box; }
 html { background: #000; color-scheme: dark; }
-html, body { overflow-x: hidden; overflow-y: auto; }
+html, body { overflow-x: clip; }
 body {
   min-height: 100dvh;
   background: #000;

@@ -1,11 +1,9 @@
 """Single-provider motion studio with local speech and rendering."""
 import asyncio
 import hashlib
-import io
 import json
 import re
 import time
-import wave
 from functools import lru_cache
 from urllib.parse import urlsplit
 
@@ -18,32 +16,18 @@ from app.studio.cinematic import inline_script_json
 from app.studio.claim_review import ClaimReviewBatch, claim_prompt, collect_claims, confirm_claims
 from app.studio.direction import DirectedPlan, DirectedReview, EnhancedBrief, ResearchIntent
 from app.studio.tokenlab import StudioModelAPI, ask
-from app.studio.motion import sanitize_motion_html
 from app.studio.motion_recipes import MotionRecipe, RECIPE_PROMPT, recipe_body
 from app.studio.html_reel import prepare_reel
-from app.studio.reel_accuracy import check_support, evidence_passages, piper_word_timings, render_cues
+from app.studio.reel_accuracy import check_support, evidence_passages, render_cues
 from app.studio.reel_timeline import _atomic_file, artifact_key
 from app.studio.reel_skills import skilled_prompt
 from app.studio.research import lookup_research
 from app.studio.schemas import SourceCitation, Storyboard, StoryScene, StudioAsset
+from app.studio.shot_plan import build_shot_plan_from_storyboard, compile_shot_plan_html, save_shot_plan
+from app.studio.spatial import SPATIAL_PROMPT, SpatialRecipe
 from app.studio.timeline import align_audio_timeline
 from app.studio.vision import capture_keyframes, director_review_times, motion_diagnostics, review_sheets
-
-VOICE_CADENCE = {
-    "Fenrir": 1.04,
-    "Charon": 1.08,
-    "Puck": 0.94,
-    "Aoede": 0.98,
-    "Lessac": 1.00,
-}
-VOICE_PROSODY = {
-    # Tempo multiplier, duration variation, and timbre variation.
-    "neutral": (1.0, 0.80, 0.65),
-    "curious": (0.98, 0.91, 0.70),
-    "measured": (1.06, 0.66, 0.61),
-    "building": (0.96, 0.93, 0.76),
-    "reflective": (1.08, 0.71, 0.57),
-}
+from app.studio.voice_direction import synthesize_directed_voice
 
 DEFAULT_PALETTE = {
     "bg": "#0e1117",
@@ -125,17 +109,14 @@ function roundRectPath(c, x, y, w, h, r) {{
 {shot_fns}
 const DRAWERS = [{dispatch}];
 
-function drawHeader(ctx, headline, localT, index) {{
+function drawHeader(ctx, headline, localT) {{
   const enter = easeOutCubic(localT / 0.35);
   ctx.save();
   ctx.fillStyle = P.accent;
-  ctx.fillRect(85, 168, 28 + 26 * enter, 5);
-  ctx.fillStyle = P.muted;
-  ctx.font = '600 22px system-ui, -apple-system, sans-serif';
+  ctx.fillRect(85, 164, 40 + 35 * enter, 5);
   ctx.textBaseline = 'top';
-  ctx.fillText('0' + (index + 1) + ' / 0' + SHOTS.length, 152, 159);
   ctx.fillStyle = P.ink;
-  ctx.font = '700 54px system-ui, -apple-system, sans-serif';
+  ctx.font = '700 68px system-ui, -apple-system, sans-serif';
   const words = headline.split(' ');
   const lines = [];
   let line = '';
@@ -146,7 +127,7 @@ function drawHeader(ctx, headline, localT, index) {{
   }}
   if (line) lines.push(line);
   lines.slice(0, 2).forEach((ln, li) => {{
-    ctx.fillText(ln, 85, 198 + li * 64, 910);
+    ctx.fillText(ln, 85, 192 + li * 70, 910);
   }});
   ctx.restore();
 }}
@@ -186,7 +167,7 @@ window.seekTo = function(t) {{
     }}
   }}
   ctx.restore();
-  drawHeader(ctx, shot.headline, localT, idx);
+  drawHeader(ctx, shot.headline, localT);
   ctx.restore();
 }};
 
@@ -211,7 +192,6 @@ async def make_film(settings, directory, brief, emit, style="deep_dive", citatio
     antigravity = isinstance(api, AntigravityProvider)
     if not antigravity and not api.key:
         raise ValueError("Configure the API key for the selected studio provider.")
-    from piper import SynthesisConfig
     voice_file = _select_piper_voice(settings, voice_name)
     if not voice_file.is_file():
         raise ValueError("Local Piper voice missing. Install en_US-lessac-high in the data directory's localvoices folder.")
@@ -294,7 +274,7 @@ async def make_film(settings, directory, brief, emit, style="deep_dive", citatio
                               if source.url.startswith(("https://", "http://"))],
             }
             enhanced = EnhancedBrief.model_validate_json(await generate(
-                "Write a production brief for a 32-second vertical reel. Capture the audience, hook, "
+                "Write a production brief for a 20–32 second vertical reel. Capture the audience, hook, "
                 "story angle, supporting points and payoff. Return the brief as plain text in the brief field.\n"
                 + json.dumps(inputs, ensure_ascii=False),
                 stage="brief", schema=EnhancedBrief,
@@ -345,6 +325,8 @@ async def make_film(settings, directory, brief, emit, style="deep_dive", citatio
             for index, scene in scenes:
                 recipe = recipes.get(index)
                 labels = [layer.label for layer in recipe.layers] if recipe else []
+                if spatial := spatial_recipes.get(index):
+                    labels.extend(signal.label for signal in spatial.signals)
                 checks.extend(collect_claims(scene, labels, len(passages), title if index == 0 else None))
             reviewed = await generate(
                 claim_prompt(checks, passages), max_tokens=8000, stage="claim_review", schema=ClaimReviewBatch,
@@ -355,23 +337,32 @@ async def make_film(settings, directory, brief, emit, style="deep_dive", citatio
 
         await emit("scriptwriter", f"{api.label} is planning the story and visual direction.", 20)
         prompt = (
-            "Direct a 32-second bespoke editorial motion explainer film. Output ONLY valid JSON with: "
+            "Direct a 20–32 second editorial motion explainer. Output ONLY valid JSON with: "
             "title (string), art_direction ({palette: {bg, surface, ink, accent, muted} as 6-digit hex colors "
             "tailored specifically to the topic mood — vary dark/light/saturated themes, do NOT default to cream; "
             "visual_style: short description of the graphic aesthetic; continuity: specify the recurring subject's "
-            "shape, accent, and key proportions so it looks the same across shots}), and shots (4 to 5 connected shots). "
+            "shape, accent, and key proportions so it looks the same across shots}), and shots (4 to 6 connected shots). "
             "Each shot has: headline (under 32 chars), narration (one complete spoken sentence of 7–13 words), "
             "action (concrete visible motion and geometry), and camera (e.g. macro_detail, cutaway, wide_system, "
             "data_comparison, kinetic_flow), claim_type (factual or creative), source_refs (list of zero-based "
             "indexes from supplied evidence), and evidence_quotes (short verbatim supporting excerpts). "
             "Use creative only for visibly conceptual or opinion-led shots without factual assertions. "
-            "Give each shot a tone (neutral, curious, measured, building, or reflective) to guide the score. "
+            "Direct each spoken beat as neutral, curious, measured, building, or reflective. "
+            "Set delivery to a brief cue tied to the visual event (e.g. crisp on impact or pause before the reveal). "
+            "Use punctuation to mark one audible turn in the thought where needed. Let the energy change "
+            "between the hook, explanation, and payoff so narration and music follow the scene. "
             "For factual shots, cite evidence passages that directly establish the claim. State quantities and units "
             "as written in the evidence, and avoid claims that the passages do not support or contradict. "
-            "Open on a striking physical or conceptual hook, progress through "
-            "distinct camera distances and cause-and-effect visuals, and land on a clear payoff. "
+            "Build one story around a single question or promise. In shot one, show the subject and make the "
+            "question obvious. In the middle shots, reveal successive parts of the answer. End by visibly "
+            "resolving the opening question. Each cut must follow from the previous shot's consequence. "
+            "For each action describe the visible subject, the state we open on, the one thing that changes "
+            "as the line is spoken, and the state we leave on. Show what the narration says. "
+            "Keep the same subject or object geometry across cuts and vary camera distance only to reveal information. "
+            "Do not use generic icons, floating scenery or backdrops unrelated to the spoken line. "
+            "Describe all visuals as renderable geometry or diagrams. Do not call tools to generate pictures or clips. "
             "Avoid production directions in speech. Ground factual claims in the supplied evidence where available. "
-            "Use short sentences that sound natural read aloud. " + RECIPE_PROMPT +
+            "Use short sentences that sound natural read aloud. " + SPATIAL_PROMPT + RECIPE_PROMPT +
             ("Add speech_style, a brief delivery for each shot, and a score with tempo (55 to 155), instrument "
              "(pluck, mallet, synth or bass), and one energy level from 0 to 1 per shot. " if antigravity else "") +
             ("Enhanced creative direction:\n" + enhanced_brief + "\nOriginal request:\n" if enhanced_brief else "Brief:\n")
@@ -394,12 +385,13 @@ async def make_film(settings, directory, brief, emit, style="deep_dive", citatio
                 shots = plan["shots"]
                 if not 4 <= len(shots) <= 6:
                     raise ValueError("4 to 6 shots required")
-                slot = 32.0 / len(shots)
+                slot = 5.2
+                duration = round(len(shots) * slot, 4)
                 scenes = [
                     StoryScene(
                         id=f"shot-{i+1}",
                         start=round(i * slot, 4),
-                        end=32.0 if i == len(shots) - 1 else round((i + 1) * slot, 4),
+                        end=round((i + 1) * slot, 4),
                         headline=s["headline"],
                         narration=s["narration"],
                         visual_prompt=f"[{s.get('camera', 'medium')}] {s['action']}",
@@ -414,7 +406,15 @@ async def make_film(settings, directory, brief, emit, style="deep_dive", citatio
                     raise ValueError("Keep each spoken line within 16 words")
                 art_direction = plan.get("art_direction") or {}
                 recipes = {}
+                spatial_recipes = {}
                 for index, shot in enumerate(shots):
+                    if shot.get("spatial_recipe"):
+                        spatial = SpatialRecipe.model_validate(shot["spatial_recipe"])
+                        labels = " ".join(signal.label for signal in spatial.signals)
+                        check_support({**shot, "headline": f"{shot['headline']} {labels}"}, passages,
+                                      len(passages), quality_mode == "strict")
+                        spatial_recipes[index] = spatial
+                        continue
                     try:
                         recipe = MotionRecipe.model_validate(shot.get("motion_recipe"))
                     except ValueError:
@@ -443,41 +443,29 @@ async def make_film(settings, directory, brief, emit, style="deep_dive", citatio
                 correction = f" Correct the output: {exc}"
                 _atomic_file(plan_checkpoint, lambda path: path.write_text(json.dumps(correction), encoding="utf-8"))
                 prompt += correction
-        board = Storyboard(title=plan["title"], style=style, voice=voice_name, duration=32, scenes=scenes,
+        board = Storyboard(title=plan["title"], style=style, voice=voice_name, duration=duration, scenes=scenes,
                            sources=citations, speech_style=plan.get("speech_style", "Conversational documentary"),
                            score=plan.get("score"), score_version=4, directed_motion=True,
                            claim_verification=claim_verification)
 
         await emit("voice_studio", f"Recording locally with Piper ({voice_name}).", 40)
         voice = await asyncio.to_thread(load_piper_voice, voice_file, voice_file.stat().st_mtime_ns)
-        base_scale = VOICE_CADENCE.get(voice_name, 1.0)
-        cadence_offsets = [0.98, 1.01, 0.99, 1.04, 0.97, 1.02]
         word_timings = {}
         scene_cache = {}
 
         async def speak(idx, line, *_):
-            scale = base_scale * cadence_offsets[idx % len(cadence_offsets)]
-            direction = {}
-            if antigravity:
-                scene = board.scenes[idx]
-                pace, duration_variation, timbre_variation = VOICE_PROSODY[scene.tone]
-                scale *= pace
-                if re.search(r"\b(pause|deliberate|give it space)\b", scene.delivery, re.I):
-                    scale *= 1.045
-                direction = {"noise_w_scale": duration_variation, "noise_scale": timbre_variation}
+            scene = board.scenes[idx]
 
             def synthesize():
-                key = artifact_key("piper-v2", voice_file.name, voice_file.stat().st_mtime_ns, scale, line, direction)
+                key = artifact_key("piper-mood-v1", voice_file.name, voice_file.stat().st_mtime_ns,
+                                   voice_name, line, scene.tone, scene.delivery)
                 wave_path = directory / "generation-cache" / f"{key}.wav"
                 timing_path = wave_path.with_suffix(".json")
                 if wave_path.is_file() and timing_path.is_file():
                     return wave_path.read_bytes(), json.loads(timing_path.read_text(encoding="utf-8"))
-                buf = io.BytesIO()
-                with wave.open(buf, "wb") as wav:
-                    config = SynthesisConfig(length_scale=scale, **direction)
-                    alignments = voice.synthesize_wav(line, wav, syn_config=config, include_alignments=True)
-                    timings = piper_word_timings(alignments, wav.getframerate())
-                payload = buf.getvalue()
+                payload, timings = synthesize_directed_voice(
+                    voice, line, voice_name=voice_name, tone=scene.tone, delivery=scene.delivery,
+                )
                 _atomic_file(wave_path, lambda path: path.write_bytes(payload))
                 _atomic_file(timing_path, lambda path: path.write_text(json.dumps(timings), encoding="utf-8"))
                 return payload, timings
@@ -525,7 +513,7 @@ async def make_film(settings, directory, brief, emit, style="deep_dive", citatio
         cues = await asyncio.to_thread(render_cues, board, audio.durations, word_timings, audio.segment_paths)
         (directory / "audio" / "cues.json").write_text(json.dumps(cues), encoding="utf-8")
 
-        await emit("motion_coder", f"{api.label} is animating the scenes.", 55)
+        await emit("motion_coder", "Building the scenes and camera moves in HTML.", 55)
         palette = _normalize_palette(art_direction.get("palette"))
         visual_style = art_direction.get("visual_style", "Clean editorial vector motion")
         continuity = art_direction.get("continuity", "")
@@ -533,6 +521,31 @@ async def make_film(settings, directory, brief, emit, style="deep_dive", citatio
 
         async def generate_shot(index: int, scene: StoryScene, extra_note: str = "") -> str:
             nonlocal finished_shots
+            if index in spatial_recipes:
+                if extra_note:
+                    def validate_patch(response):
+                        patch = SpatialRecipe.model_validate_json(response)
+                        allowed = {signal.label for signal in spatial_recipes[index].signals}
+                        if any(signal.label not in allowed for signal in patch.signals):
+                            raise ValueError("The revised shot introduced new signal labels.")
+                        return patch
+
+                    spatial_recipes[index] = await generate(
+                        "Repair this 3D shot using the scene recipe schema. Keep the subject and camera continuity. "
+                        "Retain the approved signal labels; do not add new ones. "
+                        + SPATIAL_PROMPT + json.dumps({
+                            "required_action": scene.visual_prompt, "narration": scene.narration,
+                            "defect": extra_note, "continuity": continuity,
+                            "recipe": spatial_recipes[index].model_dump(),
+                        }),
+                        max_tokens=5200, stage=f"motion_spatial_patch_{index + 1}", schema=SpatialRecipe,
+                        validate=validate_patch,
+                    )
+                else:
+                    finished_shots += 1
+                    await emit("motion_coder", f"Built {finished_shots} of {len(board.scenes)} shots.",
+                               55 + 18 * finished_shots / len(board.scenes))
+                return "/* Picture rendered by the spatial stage. */"
             shot_prompt = (
                 f"Write ONLY the JavaScript body (no function wrapper, no markdown fences, no HTML) for "
                 f"shot {index + 1} of {len(board.scenes)} on a 1080x1920 Canvas 2D context.\n"
@@ -627,7 +640,11 @@ async def make_film(settings, directory, brief, emit, style="deep_dive", citatio
 
         for attempt in range(3):
             try:
-                html = sanitize_motion_html(compose_film_html(board, art_direction, shot_bodies))
+                shot_plan = build_shot_plan_from_storyboard(
+                    board, "", art_direction=art_direction, recipes=recipes, spatial_recipes=spatial_recipes,
+                    shot_bodies=shot_bodies, directory=directory,
+                )
+                html = compile_shot_plan_html(directory, shot_plan)
                 await capture_keyframes(html, directory, times, validate_clock=True)
             except (ValueError, BrowserError) as exc:
                 if attempt == 2:
@@ -650,7 +667,8 @@ async def make_film(settings, directory, brief, emit, style="deep_dive", citatio
                     "defects (array of objects with shot_id and concrete local repair, required when usable is false). "
                     "Fail unreadable/cropped/overlapped "
                     "headlines, blank sampled frames, unrelated subject or static shots. Check visual continuity "
-                    "across cuts and ensure depicted actions match the narration. Use frame-change diagnostics "
+                    "across cuts and ensure depicted actions match the narration. For 3D, flag occlusion of the "
+                    "main action, decorative geometry with no story purpose, and misleading movement. Use frame-change diagnostics "
                     "as a cue to examine a shot, including whether a still moment is an intentional hold. "
                     + json.dumps({"frame_diagnostics": diagnostics}) + "\n" +
                     json.dumps([scene.model_dump(include={"id", "start", "end", "headline", "narration", "visual_prompt"})
@@ -680,6 +698,7 @@ async def make_film(settings, directory, brief, emit, style="deep_dive", citatio
             for i, body in zip(bad_indices, regenerated, strict=True):
                 shot_bodies[i] = body
         (directory / "motion.txt").write_text(html)
+        save_shot_plan(directory, shot_plan)
 
     cover = sorted((directory / "audit").glob("frame-*.png"))[1]
     asset = StudioAsset(id="cover", kind="thumbnail", label="Cover", mime_type="image/png",

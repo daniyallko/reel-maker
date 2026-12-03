@@ -1,4 +1,24 @@
-import type { ProjectInput, ProjectSnapshot, ReelDesign, ReelEditorData, ReelExport, ReelNote, ReelStill, SceneDraft, StudioProjectSnapshot } from "./types";
+import type {
+  AssetCategory,
+  AssetLibrary,
+  AssetVersion,
+  CameraTreatment,
+  ContinuityReport,
+  EmphasisStyle,
+  LookSettings,
+  ProjectAsset,
+  ProjectInput,
+  ProjectSnapshot,
+  ReelDesign,
+  ReelEditorData,
+  ReelExport,
+  ReelNote,
+  ReelStill,
+  SceneDraft,
+  ShotAssetRef,
+  StudioProjectSnapshot,
+  VoiceAuditionManifest,
+} from "./types";
 
 export class ApiError extends Error {
   constructor(message: string, readonly status: number) {
@@ -50,6 +70,86 @@ export const applySceneDraft = (id: string, draftId: string, revision: number) =
   reelRequest<ReelEditorData>(id, `scene-draft/${encodeURIComponent(draftId)}/apply?revision=${revision}`, "POST");
 export const restoreSceneMotion = (id: string, revision: number) =>
   reelRequest<ReelEditorData>(id, `scene-draft/restore?revision=${revision}`, "POST");
+export const createShotTake = (
+  id: string,
+  shotId: string,
+  revision: number,
+  body: {
+    treatment: CameraTreatment;
+    duration_frames?: number;
+    label?: string;
+    note?: string;
+    asset_refs?: ShotAssetRef[];
+    look?: LookSettings | null;
+    approve?: boolean;
+  },
+) => reelRequest<ReelEditorData>(id, `shots/${encodeURIComponent(shotId)}/takes?revision=${revision}`, "POST", body);
+export const approveShotTake = (id: string, shotId: string, takeId: string, revision: number) =>
+  reelRequest<ReelEditorData>(id, `shots/${encodeURIComponent(shotId)}/takes/${encodeURIComponent(takeId)}/approve?revision=${revision}`, "POST");
+export const restoreShotTake = (id: string, shotId: string, revision: number) =>
+  reelRequest<ReelEditorData>(id, `shots/${encodeURIComponent(shotId)}/restore?revision=${revision}`, "POST");
+export const setShotLock = (id: string, shotId: string, revision: number, locked: boolean) =>
+  reelRequest<ReelEditorData>(id, `shots/${encodeURIComponent(shotId)}/lock?revision=${revision}`, "POST", { locked });
+export const draftShotTake = (id: string, shotId: string, revision: number, note: string) =>
+  reelRequest<ReelEditorData>(id, `shots/${encodeURIComponent(shotId)}/draft?revision=${revision}`, "POST", { note });
+export const shotPreviewUrl = (id: string, shotId: string, takeId: string, side: "opening" | "ending") =>
+  `/api/studio/projects/${encodeURIComponent(id)}/shots/${encodeURIComponent(shotId)}/takes/${encodeURIComponent(takeId)}/preview/${side}`;
+export const uploadProjectAsset = (
+  id: string,
+  file: File,
+  input: { name: string; category: AssetCategory; asset_id?: string; tags?: string; note?: string },
+) => {
+  const form = new FormData();
+  form.append("file", file, file.name);
+  form.append("name", input.name);
+  form.append("category", input.category);
+  if (input.asset_id) form.append("asset_id", input.asset_id);
+  if (input.tags) form.append("tags", input.tags);
+  if (input.note) form.append("note", input.note);
+  return request<{ library: AssetLibrary; asset: ProjectAsset; version: AssetVersion }>(
+    `/api/studio/projects/${encodeURIComponent(id)}/assets`,
+    { method: "POST", body: form },
+  );
+};
+export const saveProjectLook = (
+  id: string,
+  body: { name: string; look: LookSettings; asset_id?: string; note?: string },
+) =>
+  reelRequest<{ library: AssetLibrary; asset: ProjectAsset; version: AssetVersion }>(id, "assets/looks", "POST", body);
+export const assetContentUrl = (
+  id: string,
+  assetId: string,
+  version: string,
+  derivative: "original" | "thumb" | "preview" | "proxy" = "thumb",
+) =>
+  `/api/studio/projects/${encodeURIComponent(id)}/assets/${encodeURIComponent(assetId)}/versions/${encodeURIComponent(version)}/content?derivative=${derivative}`;
+export const getContinuityReport = (id: string) => reelRequest<ContinuityReport>(id, "continuity");
+export const runContinuityReview = (id: string) => reelRequest<ContinuityReport>(id, "continuity/review", "POST");
+export const extendShotTake = (id: string, shotId: string, revision: number, extraFrames: number, note?: string) =>
+  reelRequest<ReelEditorData>(id, `shots/${encodeURIComponent(shotId)}/extend?revision=${revision}`, "POST", {
+    extra_frames: extraFrames,
+    ...(note ? { note } : {}),
+  });
+export const auditionVoiceLine = (
+  id: string,
+  shotId: string,
+  body: {
+    text: string;
+    pronunciation?: Record<string, string>;
+    pause_ms?: number;
+    emphasis?: EmphasisStyle;
+    voice_scale?: number;
+    label?: string;
+  },
+) => reelRequest<VoiceAuditionManifest>(id, `voice/lines/${encodeURIComponent(shotId)}/audition`, "POST", body);
+export const approveVoiceLineTake = (id: string, shotId: string, takeId: string, revision: number) =>
+  reelRequest<ReelEditorData>(
+    id,
+    `voice/lines/${encodeURIComponent(shotId)}/takes/${encodeURIComponent(takeId)}/approve?revision=${revision}`,
+    "POST",
+  );
+export const voiceTakeAudioUrl = (id: string, shotId: string, takeId: string) =>
+  `/api/studio/projects/${encodeURIComponent(id)}/voice/lines/${encodeURIComponent(shotId)}/takes/${encodeURIComponent(takeId)}/audio`;
 export const startReelExport = (id: string, design: ReelDesign, revision: number) =>
   reelRequest<ReelExport>(id, `exports?revision=${revision}`, "POST", design);
 export const getReelExport = (id: string, revision: string) => reelRequest<ReelExport>(id, `exports/${revision}`);

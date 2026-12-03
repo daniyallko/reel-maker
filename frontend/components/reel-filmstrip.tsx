@@ -11,13 +11,40 @@ export function clock(frame: number) {
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}.${String(frame % FPS).padStart(2, "0")}`;
 }
 
+export function clipDuration(clip: { start: number; end: number; duration?: number }) {
+  return Math.max(1, clip.duration ?? clip.end - clip.start);
+}
+
 export function clipAt(editor: ReelEditorData, frame: number) {
-  return editor.clips.find((clip) => frame < clip.offset + clip.end - clip.start) ?? editor.clips[editor.clips.length - 1];
+  return editor.clips.find((clip) => frame < clip.offset + clipDuration(clip)) ?? editor.clips[editor.clips.length - 1];
+}
+
+function easeSpeedCurve(u: number, kind?: string) {
+  const t = Math.max(0, Math.min(1, u));
+  if (kind === "ease_in_out") return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+  if (kind === "ramp_in") return t * t;
+  if (kind === "ramp_out") return 1 - (1 - t) * (1 - t);
+  return t;
 }
 
 export function sourceFrame(editor: ReelEditorData, frame: number) {
   const clip = clipAt(editor, frame);
-  return Math.min(clip.end - 1, clip.start + Math.max(0, frame - clip.offset));
+  const dur = clipDuration(clip);
+  const local = Math.max(0, Math.min(dur - 1, frame - clip.offset));
+  if (clip.picture_frames?.length) return clip.picture_frames[local];
+  const span = Math.max(0, clip.end - clip.start - 1);
+  if (dur === clip.end - clip.start && (!clip.speed_curve || clip.speed_curve === "constant")) {
+    return Math.min(clip.end - 1, clip.start + local);
+  }
+  const u = dur <= 1 ? 0 : local / (dur - 1);
+  return Math.min(clip.end - 1, Math.round(clip.start + easeSpeedCurve(u, clip.speed_curve) * span));
+}
+
+export function narrationFrame(editor: ReelEditorData, frame: number) {
+  const clip = clipAt(editor, frame);
+  if (clip.independent_narration === false) return sourceFrame(editor, frame);
+  const local = frame - clip.offset;
+  return local < clip.end - clip.start ? clip.start - (clip.slip_frames ?? 0) + local : -1;
 }
 
 function nearest(stills: ReelStill[], frame: number, start: number, end: number) {
@@ -57,7 +84,7 @@ export function ReelFilmstrip({ id, editor, output, frame, onSeek, selected, onS
   const missing = frames.split(",").filter((value) => value && !exact.some((still) => still.frame === Number(value))).join(",");
 
   useEffect(() => {
-    if (!lane.current) return;
+    if (!lane.current || typeof ResizeObserver === "undefined") return;
     const resize = new ResizeObserver(([entry]) => {
       setTileCount(Math.max(4, Math.min(22, Math.floor(entry.contentRect.width / 43))));
     });
@@ -88,7 +115,7 @@ export function ReelFilmstrip({ id, editor, output, frame, onSeek, selected, onS
     const right = Math.min(end, start + Math.ceil((index + 1) * count / 120));
     let peak = 0;
     for (let position = left; position < right; position++) {
-      peak = Math.max(peak, waveform[sourceFrame(editor, position)] ?? 0);
+      peak = Math.max(peak, waveform[narrationFrame(editor, position)] ?? 0);
     }
     return peak;
   }), [count, editor, end, start, waveform]);
@@ -148,14 +175,52 @@ export function ReelFilmstrip({ id, editor, output, frame, onSeek, selected, onS
           }} />
       </div>
       <div className="reel-clip-lane" aria-label="Clips">
-        {editor.clips.filter((clip) => clip.offset < end && clip.offset + clip.end - clip.start > start).map((clip) => (
-          <button key={clip.id} type="button" aria-pressed={selected === clip.id}
-            style={{ flexGrow: Math.min(end, clip.offset + clip.end - clip.start) - Math.max(start, clip.offset) }}
-            onClick={() => { onSelect(clip.id); onSeek(Math.max(start, clip.offset)); }}>
-            {output.scenes.find((scene) => scene.id === clip.scene_id)?.headline ?? clip.scene_id}
-          </button>
-        ))}
+        {editor.clips.filter((clip) => clip.offset < end && clip.offset + clipDuration(clip) > start).map((clip) => {
+          const dur = clipDuration(clip);
+          const shot = editor.shot_plan?.shots.find((item) => item.shot_id === clip.scene_id);
+          const headline = shot?.headline ?? output.scenes.find((scene) => scene.id === clip.scene_id)?.headline ?? clip.scene_id;
+          return (
+            <button key={clip.id} type="button" aria-pressed={selected === clip.id}
+              style={{ flexGrow: Math.min(end, clip.offset + dur) - Math.max(start, clip.offset) }}
+              onClick={() => { onSelect(clip.id); onSeek(Math.max(start, clip.offset)); }}>
+              {shot?.locked ? "🔒 " : ""}{headline}{(clip.speed && clip.speed !== 1) ? ` (${clip.speed}×)` : ""}
+            </button>
+          );
+        })}
       </div>
+      {editor.tracks && editor.tracks.length > 0 && (
+        <div className="reel-multitrack" role="region" aria-label="Multi-track timeline">
+          {(["footage", "graphics", "titles", "narration", "music", "effects"] as const).map((trackName) => {
+            const laneItems = editor.tracks!.filter((item) => item.lane === trackName);
+            return (
+              <div key={trackName} className="reel-track-row">
+                <span className="reel-track-name">{trackName}</span>
+                <div className="reel-track-bars">
+                  {laneItems.map((item) => {
+                    const visibleStart = Math.max(start, item.start_frame);
+                    const visibleEnd = Math.min(end, item.end_frame);
+                    if (visibleEnd <= visibleStart) return null;
+                    const leftPct = ((visibleStart - start) / Math.max(1, count)) * 100;
+                    const widthPct = ((visibleEnd - visibleStart) / Math.max(1, count)) * 100;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        className="reel-track-chip"
+                        data-lane={trackName}
+                        style={{ left: `${leftPct}%`, width: `${Math.max(2, widthPct)}%` }}
+                        onClick={() => onSeek(item.start_frame)}
+                      >
+                        {item.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
       {maxStart > 0 && <input className="html-reel-scrubber" type="range" min={0} max={maxStart}
         value={start} onChange={(event) => setWindowStart(Number(event.target.value))} aria-label="Scroll timeline" />}
     </section>

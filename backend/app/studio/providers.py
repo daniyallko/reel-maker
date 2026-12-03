@@ -592,7 +592,7 @@ Supplied sources: {evidence}
         return False
 
     async def generate_visuals(self, storyboard: Storyboard, harvest: HarvestResult | None, project_dir: Path) -> list[StudioAsset]:
-        return await build_scene_visuals(storyboard, harvest, project_dir, self._generate_one_visual)
+        return await build_scene_visuals(storyboard, harvest, project_dir)
 
     async def _synthesize_line(self, transcript: str, voice: str, style: str) -> bytes | None:
         contents, config = self._tts_request(transcript, voice, style)
