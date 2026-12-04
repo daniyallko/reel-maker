@@ -6,7 +6,6 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from app.config import get_settings
 from app.studio.audio import produce_audio
-from app.studio.providers import GeminiStudioProvider
 from app.studio.eclipse import eclipse_board, eclipse_motion
 from app.studio.renderer import MotionRenderer, render_directed_preview, verify_studio_video
 from app.studio.schemas import SourceCitation, StudioAsset
@@ -21,11 +20,7 @@ async def main():
     source = SourceCitation(url="https://science.nasa.gov/eclipses/types/", title="Types of eclipses",
                             claim="The Moon passes between Earth and the Sun. Observers see a partial or total eclipse depending on their position in its shadow. Totality reveals the corona.")
     board = eclipse_board([source], "deep_dive", "Fenrir")
-    if settings.gemini_enabled:
-        provider = GeminiStudioProvider(settings.gemini_api_key, settings)
-        audio = await provider.synthesize(board, directory)
-    else:
-        audio = await produce_audio(board, directory)
+    audio = await produce_audio(board, directory)
     print("Narration:", audio.narration_voice, flush=True)
     board, audio = align_audio_timeline(board, audio, directory)
     html = eclipse_motion(board)

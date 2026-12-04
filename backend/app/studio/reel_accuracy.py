@@ -111,6 +111,8 @@ def _refine_estimates(cues, envelope, origin, duration):
 def render_cues(board, durations, word_timings, audio_paths):
     result = []
     for index, scene in enumerate(board.scenes):
+        if not scene.narration.strip():
+            continue
         # Keep phrase grouping identical for measured and estimated caption timing.
         partial = board.model_copy(update={"scenes": [scene]})
         estimated = list(caption_cues(partial, [durations[index]]))

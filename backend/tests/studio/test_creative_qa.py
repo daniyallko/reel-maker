@@ -9,10 +9,8 @@ from app.studio.vision import (
     REQUIRED_CRITERIA,
     CriterionScore,
     VisionAudit,
-    VisionDirector,
     capture_keyframes,
 )
-from app.studio.vision_providers import AUDIT_PROMPT
 from tests.studio.directed_fixtures import directed_storyboard
 
 CRITERIA = (
@@ -83,36 +81,8 @@ window.seekTo = t => {
         assert image.getpixel((540, 320)) == (0, 0, 255)
 
 
-class AuditClient:
-    def __init__(self):
-        self.models = self
-        self.prompt = None
-
-    def generate_content(self, **kwargs):
-        self.prompt = kwargs["contents"][0]
-        return type(
-            "Response",
-            (),
-            {
-                "parsed": VisionAudit(
-                    passed=True,
-                    issues=[],
-                    scores=[CriterionScore(criterion=name, score=8) for name in CRITERIA],
-                )
-            },
-        )()
 
 
-@pytest.mark.asyncio
-async def test_all_audit_prompts_cover_narrative_and_asset_relevance(tmp_path: Path):
-    contact = tmp_path / "contact.png"
-    contact.write_bytes(b"png")
-    client = AuditClient()
-    await VisionDirector(client).audit(contact, "html")
-
-    for prompt in (client.prompt, AUDIT_PROMPT):
-        for term in PROMPT_TERMS:
-            assert term in prompt
 
 
 class PassingDirector:

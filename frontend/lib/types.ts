@@ -175,6 +175,7 @@ export type ReelClip = {
   speed?: number;
   speed_curve?: "constant" | "ease_in_out" | "ramp_in" | "ramp_out";
   transition?: "inherit" | "cut" | "wipe" | "whip" | "dissolve";
+  transition_frames?: number | null;
   independent_narration?: boolean;
 };
 
@@ -375,6 +376,7 @@ export interface ShotSpec {
   narration: string;
   visual_prompt: string;
   transition: string;
+  events?: { id: string; frame: number; estimated: boolean; effect: string; music_gain: number | null }[];
   locked: boolean;
   approved_take_id: string;
   asset_refs: ShotAssetRef[];
@@ -433,6 +435,8 @@ export interface ReelEditorData {
   source_clips: ReelClip[];
   tracks?: TimelineTrackItem[];
   total_frames: number;
+  fps?: number;
+  max_total_frames?: number;
   audio_url: string;
   stills: ReelStill[];
   shot_plan?: ShotPlan | null;
@@ -460,6 +464,7 @@ export interface ReelExport {
 
 export interface StudioProjectSnapshot {
   id: string;
+  can_view_terminal?: boolean;
   can_resume?: boolean;
   can_cancel?: boolean;
   status: ProjectStatus;

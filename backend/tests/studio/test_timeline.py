@@ -7,11 +7,38 @@ import pytest
 from app.media.probe import media_duration
 from app.studio.audio import produce_audio
 from app.studio.graph import build_studio_graph
+from app.studio.renderer import caption_cues
 from app.studio.schemas import StudioAudio
-from app.studio.timeline import align_audio_timeline, retime_storyboard
+from app.studio.timeline import ShotWindow, align_audio_timeline, allocate_directed_frames, assign_directed_frames, retime_storyboard
 from tests.studio.directed_fixtures import directed_storyboard
 
 MEASURED = [1.2, 3.5, 2.0, 4.5, 3.0, 2.2]
+
+
+def test_directed_minute_fits_measured_speech_and_a_silent_proof():
+    windows = [ShotWindow(15, 52, 75), ShotWindow(190, 260, 350, 45),
+               ShotWindow(140, 310, 390), ShotWindow(210, 400, 450, 18),
+               ShotWindow(200, 380, 440), ShotWindow(60, 360, 450, 24)]
+    measured = [0.0, 8.4, 6.7, 9.07, 7.0, 9.9]
+    lengths = allocate_directed_frames(windows, measured)
+    assert sum(lengths) == 1800
+    assert lengths == allocate_directed_frames(windows, measured)
+    for frames, slot, seconds in zip(lengths, windows, measured, strict=True):
+        assert max(slot.minimum, seconds * 30 + slot.proof_hold) <= frames <= slot.maximum
+    scenes = assign_directed_frames(directed_storyboard(), lengths).scenes
+    assert scenes[0].start == 0 and scenes[-1].end == 60
+    assert all(left.end == right.start for left, right in zip(scenes, scenes[1:]))
+    with pytest.raises(ValueError, match="exceed the 60-second budget"):
+        allocate_directed_frames(windows, [*measured[:-1], 16.0])
+    with pytest.raises(ValueError, match="another supported beat"):
+        allocate_directed_frames(windows[:4], measured[:4])
+
+
+def test_directed_captions_avoid_stranding_a_word_at_the_end_of_a_phrase():
+    board = directed_storyboard()
+    scene = board.scenes[0].model_copy(update={"narration": "The wheel still has rotational energy."})
+    board = board.model_copy(update={"scenes": [scene], "directed_motion": True, "timing_version": 2})
+    assert [cue["text"] for cue in caption_cues(board, [2.0])] == ["The wheel still has", "rotational energy."]
 
 
 def _wav_bytes(duration: float) -> bytes:

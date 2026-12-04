@@ -84,11 +84,12 @@ function ReelPlayer({ id, output, editor, frame, onFrame, standalone, selected, 
     const clip = clipAt(editor, target);
     const transition = clip.offset > 0 ? clip.transition : "cut";
     const localFrame = target - clip.offset;
-    const key = `${target}/${time}/${transition}/${design.font}/${notify}/${caption}`;
+    const key = `${target}/${time}/${transition}/${clip.transition_frames}/${localFrame}/${design.font}/${notify}/${caption}`;
     if (sentFrame.current === key) return;
     sentFrame.current = key;
     sentAt.current = notify ? { time, started: performance.now() } : null;
-    iframe.current?.contentWindow?.postMessage({ type: "link2reel-frame", time, editTime, font: design.font, notify, caption, transition, localFrame }, "*");
+    iframe.current?.contentWindow?.postMessage({ type: "link2reel-frame", time, editTime, font: design.font, notify,
+      caption, transition, localFrame, transitionFrames: clip.transition_frames }, "*");
   }, [ready, editor, design.font]);
 
   useEffect(() => {

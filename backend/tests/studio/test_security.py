@@ -7,7 +7,6 @@ from PIL import Image, ImageStat
 from app.studio.harvest import validate_image_bytes
 from app.studio.motion import generate_motion_html
 from app.studio.urls import is_global_address, validate_public_url
-from app.studio.vision import VisionDirector
 
 
 def test_audit_frame_contains_visible_scene():
@@ -54,18 +53,3 @@ async def test_invalid_clock_uses_deterministic_fallback(tmp_path: Path):
     )
     html = await generate_motion_html(storyboard, assets, provider=provider, project_dir=tmp_path)
     assert "const scenes" in html
-
-
-@pytest.mark.asyncio
-async def test_vision_patch_is_sanitized():
-    from types import SimpleNamespace
-    from app.studio.vision import VisionAudit
-    audit = VisionAudit(passed=False, issues=["external code"], patched_html="<script src='https://evil.example/x.js'></script><script>window.seekTo=t=>t</script>")
-    client = SimpleNamespace(
-        models=SimpleNamespace(
-            generate_content=lambda **_: SimpleNamespace(parsed=audit)
-        )
-    )
-    path = Path(__file__).parents[2] / "assets" / "link2reel" / "sample-output" / "audit" / "contact-sheet.png"
-    result = await VisionDirector(client).audit(path, "<script>window.seekTo=t=>t</script>")
-    assert "evil.example" not in result.patched_html

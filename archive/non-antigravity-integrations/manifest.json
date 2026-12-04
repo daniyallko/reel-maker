@@ -1,0 +1,237 @@
+{
+  "revision": "b39e3af7ff65263e87a0d065753a903c54af1859",
+  "integrations": [
+    "Gemini API",
+    "Google Cloud ADC",
+    "Groq",
+    "OpenRouter",
+    "Moonshot/Kimi",
+    "AMD TokenLab",
+    "Anthropic",
+    "Firecrawl",
+    "DDGS",
+    "Edge TTS"
+  ],
+  "files": [
+    {
+      "original": ".github/workflows/verification.yml",
+      "archived": "archive/non-antigravity-integrations/.github/workflows/verification.yml",
+      "sha256": "46beb8271bd088347dd565b92281ab49ae1ae884e35f6215f022266f63e61683"
+    },
+    {
+      "original": "README.md",
+      "archived": "archive/non-antigravity-integrations/README.md",
+      "sha256": "3b515e0567eccb22b7b04973445e8ac747fa12e7923f3e064516f08cc7a7531a"
+    },
+    {
+      "original": "backend/app/api.py",
+      "archived": "archive/non-antigravity-integrations/backend/app/api.py",
+      "sha256": "202f2db03802ee36541a261c9f6f2c52ec1c5f46bf2d2713e52e41f8829c6f57"
+    },
+    {
+      "original": "backend/app/config.py",
+      "archived": "archive/non-antigravity-integrations/backend/app/config.py",
+      "sha256": "d6f7e269c16b43b2a45cfdae74b3d3a7fe37e7e5231f95565b4af88cdc878c75"
+    },
+    {
+      "original": "backend/app/jobs.py",
+      "archived": "archive/non-antigravity-integrations/backend/app/jobs.py",
+      "sha256": "44338ac6fe1dd8e43f4a0311d2f7281c59dd1ebef62c0d5c8e1795f669e6aeae"
+    },
+    {
+      "original": "backend/app/media/audio.py",
+      "archived": "archive/non-antigravity-integrations/backend/app/media/audio.py",
+      "sha256": "00e833823d5335ef43cabb72d63a1ebac153815f6f988ad273f9b08c0646df69"
+    },
+    {
+      "original": "backend/app/providers/antigravity.py",
+      "archived": "archive/non-antigravity-integrations/backend/app/providers/antigravity.py",
+      "sha256": "feeb0ebba4d4c06962a53614ed2bcbd5d7d752624d303999cd6828b696fb8819"
+    },
+    {
+      "original": "backend/app/providers/gemini.py",
+      "archived": "archive/non-antigravity-integrations/backend/app/providers/gemini.py",
+      "sha256": "569b55f1a40ab63cd3f2a9e36120450e5211687dce2a9005f00e82a3d7e8fe65"
+    },
+    {
+      "original": "backend/app/studio/antigravity.py",
+      "archived": "archive/non-antigravity-integrations/backend/app/studio/antigravity.py",
+      "sha256": "39da8dba998b2b892919b2cf0fb1289357561c7555639cb8106add0b255e23b2"
+    },
+    {
+      "original": "backend/app/studio/fallback_providers.py",
+      "archived": "archive/non-antigravity-integrations/backend/app/studio/fallback_providers.py",
+      "sha256": "27dafda232333eb74f5ae445d6b62cc98ea2bcba8705444205195e56c81e0724"
+    },
+    {
+      "original": "backend/app/studio/graph.py",
+      "archived": "archive/non-antigravity-integrations/backend/app/studio/graph.py",
+      "sha256": "ab61578c946d1f537cb8d2708c29d1ac690ea105614236803ce6f272a687d7e1"
+    },
+    {
+      "original": "backend/app/studio/jobs.py",
+      "archived": "archive/non-antigravity-integrations/backend/app/studio/jobs.py",
+      "sha256": "d55277002d36aa1d120f5eeec90cbaee732a687a2e12691fa80fd7433fc8cb41"
+    },
+    {
+      "original": "backend/app/studio/kimi_only.py",
+      "archived": "archive/non-antigravity-integrations/backend/app/studio/kimi_only.py",
+      "sha256": "f796c626ca1f22cba5b25e9daba14e2e76feb69c0f513d0550d722e77334e914"
+    },
+    {
+      "original": "backend/app/studio/motion.py",
+      "archived": "archive/non-antigravity-integrations/backend/app/studio/motion.py",
+      "sha256": "e42bce86530085e1ccc7671b94e981f4713a5f400ff98a3f11ed3410e272ea78"
+    },
+    {
+      "original": "backend/app/studio/providers.py",
+      "archived": "archive/non-antigravity-integrations/backend/app/studio/providers.py",
+      "sha256": "957aa2c3963423b809b547e8a67d24bbd3424c0e6864df4f23f3f3869614aaf2"
+    },
+    {
+      "original": "backend/app/studio/research.py",
+      "archived": "archive/non-antigravity-integrations/backend/app/studio/research.py",
+      "sha256": "fe89278c8c8f47c7939bcff89b9e6152bbd83358b276255c524b7aef77762446"
+    },
+    {
+      "original": "backend/app/studio/tokenlab.py",
+      "archived": "archive/non-antigravity-integrations/backend/app/studio/tokenlab.py",
+      "sha256": "d46e8cb9025cdb9259c74c12e05b5f7c4e570cb014e437382e2575b228654462"
+    },
+    {
+      "original": "backend/app/studio/vision.py",
+      "archived": "archive/non-antigravity-integrations/backend/app/studio/vision.py",
+      "sha256": "62d46360a55dcc9aed5916f4691b04baca63c90deec86c836c3fb8b33e8a21b5"
+    },
+    {
+      "original": "backend/app/studio/vision_providers.py",
+      "archived": "archive/non-antigravity-integrations/backend/app/studio/vision_providers.py",
+      "sha256": "d49ecb6acccd0123a6f7307933458221b490653d940dc7f33215dd16247490e2"
+    },
+    {
+      "original": "backend/constraints-linux-py312.txt",
+      "archived": "archive/non-antigravity-integrations/backend/constraints-linux-py312.txt",
+      "sha256": "814d2be10b187572d4898795e94e4d9a8f170dde738be46aeeb9e833e2716131"
+    },
+    {
+      "original": "backend/pyproject.toml",
+      "archived": "archive/non-antigravity-integrations/backend/pyproject.toml",
+      "sha256": "c8d95b2e51b09aa04ffba28e6890448deaf024bb0c8d100c00a6cce28cc35f27"
+    },
+    {
+      "original": "backend/scripts/prebake_link2reel.py",
+      "archived": "archive/non-antigravity-integrations/backend/scripts/prebake_link2reel.py",
+      "sha256": "adef87c0114c5edf57200a1cc282842eb552ba9bd460ceff2e0bf1461304079a"
+    },
+    {
+      "original": "backend/scripts/render_eclipse.py",
+      "archived": "archive/non-antigravity-integrations/backend/scripts/render_eclipse.py",
+      "sha256": "2a07771246cde4e79519ccdfc249bdb0d2f6e317bb1d576de0bf392ebcd83dad"
+    },
+    {
+      "original": "backend/tests/studio/test_directed_motion.py",
+      "archived": "archive/non-antigravity-integrations/backend/tests/studio/test_directed_motion.py",
+      "sha256": "570532356c5f63c369d873d7ae157cc203b8cae5e7946740d899e3b5bf70835b"
+    },
+    {
+      "original": "backend/tests/studio/test_generation_fallbacks.py",
+      "archived": "archive/non-antigravity-integrations/backend/tests/studio/test_generation_fallbacks.py",
+      "sha256": "63c63a3a795de5b2eccaace783cbd024dc989243c3430483417a26ad1c76877f"
+    },
+    {
+      "original": "backend/tests/studio/test_kimi_only.py",
+      "archived": "archive/non-antigravity-integrations/backend/tests/studio/test_kimi_only.py",
+      "sha256": "017339a27e588ca420e483830774d56c1d588492bd933490059d4354cc48a808"
+    },
+    {
+      "original": "backend/tests/studio/test_moonshot.py",
+      "archived": "archive/non-antigravity-integrations/backend/tests/studio/test_moonshot.py",
+      "sha256": "894936b0f404ae7216b31b884d1a82a06aed22882426950b6b07df267f938671"
+    },
+    {
+      "original": "backend/tests/studio/test_provider_fallback.py",
+      "archived": "archive/non-antigravity-integrations/backend/tests/studio/test_provider_fallback.py",
+      "sha256": "1144b0a4c6f054365dfb106df1e01253dccd07ab45f64a8917c364a454d025c1"
+    },
+    {
+      "original": "backend/tests/studio/test_providers.py",
+      "archived": "archive/non-antigravity-integrations/backend/tests/studio/test_providers.py",
+      "sha256": "f4e79b19e85a28bf61ca6757c1648d6ed204582ccfa09b7ab74410e9c8960c04"
+    },
+    {
+      "original": "backend/tests/studio/test_research_speed.py",
+      "archived": "archive/non-antigravity-integrations/backend/tests/studio/test_research_speed.py",
+      "sha256": "cf319eefec340607c92f5ced2a0d7137bfa2670377181edd8b3cdbba9da675e0"
+    },
+    {
+      "original": "backend/tests/studio/test_tokenlab.py",
+      "archived": "archive/non-antigravity-integrations/backend/tests/studio/test_tokenlab.py",
+      "sha256": "cfcddac51655068deb9784cb70629f4a36da96b1c3edd9744af10483523c0c92"
+    },
+    {
+      "original": "backend/tests/studio/test_universal_research.py",
+      "archived": "archive/non-antigravity-integrations/backend/tests/studio/test_universal_research.py",
+      "sha256": "3bc5764ca26fab880a5878ad2e43bf344d763e6f7cfdd74a19494965142049f5"
+    },
+    {
+      "original": "backend/tests/studio/test_vision_fallback.py",
+      "archived": "archive/non-antigravity-integrations/backend/tests/studio/test_vision_fallback.py",
+      "sha256": "6a5d41fc70390e2b95ad87b7a698bf2cdaac8be605dc55d63f183109d38adc66"
+    },
+    {
+      "original": "backend/tests/studio/test_vision_providers.py",
+      "archived": "archive/non-antigravity-integrations/backend/tests/studio/test_vision_providers.py",
+      "sha256": "9c557140fe4727169c267e8ee8448bec632dc417c954baa819b4773151a86926"
+    },
+    {
+      "original": "backend/tests/test_gemini_edl_schema.py",
+      "archived": "archive/non-antigravity-integrations/backend/tests/test_gemini_edl_schema.py",
+      "sha256": "e2205872b54a5439a8c4b9a82c5d9a3538f28c962fe3b8d09386d9f19a66a4f5"
+    },
+    {
+      "original": "backend/tests/test_gemini_provider.py",
+      "archived": "archive/non-antigravity-integrations/backend/tests/test_gemini_provider.py",
+      "sha256": "076c412f3a33e0506db31d8a16dd8367edd6b49fbb21ef5854c259f04b5998c5"
+    },
+    {
+      "original": "backend/tests/test_gemini_retry.py",
+      "archived": "archive/non-antigravity-integrations/backend/tests/test_gemini_retry.py",
+      "sha256": "ac9f84ae402782ecf9cc865fecf26d291dc4e61df74a5514f0328eb89fc812b2"
+    },
+    {
+      "original": "backend/tests/test_media.py",
+      "archived": "archive/non-antigravity-integrations/backend/tests/test_media.py",
+      "sha256": "515e4176877a5487518130115d0ebcedf52d841b0d0cd33c6560904a279a86ac"
+    },
+    {
+      "original": "deploy/oracle/README.md",
+      "archived": "archive/non-antigravity-integrations/deploy/oracle/README.md",
+      "sha256": "ae1311e7efcf75f0c2865ba143963c3c6f54923887fcf10b611e8d7dbea78caf"
+    },
+    {
+      "original": "deploy/oracle/backend.env.example",
+      "archived": "archive/non-antigravity-integrations/deploy/oracle/backend.env.example",
+      "sha256": "1d900651ad4745b751f3e03b30783c840ade5d202965becc79d4b9ba4b374de7"
+    },
+    {
+      "original": "backend/tests/studio/test_creative_qa.py",
+      "archived": "archive/non-antigravity-integrations/backend/tests/studio/test_creative_qa.py",
+      "sha256": "501791d666a712dc847b1e234537234068871fdbc8f81edd14cc569209b2a585"
+    },
+    {
+      "original": "backend/tests/studio/test_security.py",
+      "archived": "archive/non-antigravity-integrations/backend/tests/studio/test_security.py",
+      "sha256": "736a25b27608f50195a60e0d8b4b95cfbcf7db635aabb0bce184d012b90903cf"
+    },
+    {
+      "original": "backend/tests/test_api.py",
+      "archived": "archive/non-antigravity-integrations/backend/tests/test_api.py",
+      "sha256": "2df4f0a302197a287304bc0cd4d029a644feb9195b11697ada9e0f07dbb11c82"
+    },
+    {
+      "original": "backend/.env.example",
+      "archived": "archive/non-antigravity-integrations/backend/.env.example",
+      "sha256": "2ebee49a791284244c0980ebb601e7f43c5e1b23612a95356e5ea4b5e20edff3"
+    }
+  ]
+}

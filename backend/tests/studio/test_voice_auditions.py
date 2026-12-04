@@ -11,11 +11,11 @@ from app.schemas import ProjectStatus
 from app.studio.api import manager
 from app.studio.html_reel import ReelEdits, read_edits, write_json
 from app.studio.jobs import StudioJob
-from app.studio.kimi_only import compose_film_html
+from app.studio.directed_reel import compose_film_html
 from app.studio.providers import fallback_visuals
 from app.studio.reel_timeline import RATE
-from app.studio.schemas import SourceCitation, StoryScene, StudioOutput, VerifiedClaim
-from app.studio.shot_plan import CameraTreatment, ShotContinuityRule, ShotPlan, ShotSpec, ShotTake, save_shot_plan
+from app.studio.schemas import ResolvedShotEvent, SourceCitation, StoryScene, StudioOutput, VerifiedClaim
+from app.studio.shot_plan import CameraTreatment, ShotContinuityRule, ShotPlan, ShotSpec, ShotTake, save_shot_plan, set_shot_event_frame
 from app.studio.voice_auditions import (
     apply_pronunciation_and_pauses,
     approve_voice_line_take,
@@ -129,6 +129,24 @@ def _seed_voice_project(directory: Path) -> tuple[ShotPlan, StudioOutput]:
     write_json(directory / "studio-output.json", output)
     save_shot_plan(directory, plan)
     return plan, output
+
+
+def test_silent_shot_can_open_and_retime_its_effect_cue(tmp_path: Path):
+    plan, _ = _seed_voice_project(tmp_path)
+    shot = plan.shots[1]
+    shot.narration = ""
+    shot.events = [ResolvedShotEvent(id="impact", frame=6, estimated=True, effect="pop")]
+    save_shot_plan(tmp_path, plan)
+
+    voice = load_voice_auditions(tmp_path).lines[1].takes[0]
+    assert voice.text == "" and voice.label == "Intentional silence"
+    updated, edits = set_shot_event_frame(tmp_path, shot.shot_id, "impact", 21, revision=0)
+    cue, = updated.shots[1].events
+    assert cue.frame == 21 and not cue.estimated
+    assert cue.effect == "pop" and updated.total_frames == plan.total_frames
+    assert edits.revision == 1
+    with pytest.raises(ValueError, match="Reload the latest reel"):
+        set_shot_event_frame(tmp_path, shot.shot_id, "impact", 20, revision=0)
 
 
 def test_pronunciation_pause_and_local_piper_voice_audition(tmp_path: Path):

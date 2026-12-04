@@ -1,12 +1,9 @@
 import asyncio
-import os
+import json
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Literal
 from urllib.parse import urlparse, urlsplit, urlunsplit
-
-import httpx
-from ddgs import DDGS
 
 from app.studio.schemas import EvidenceClaim, ResearchPlan, ResearchReport, SourceBundle, SourceCitation
 
@@ -21,28 +18,16 @@ class ResearchLookup:
     sources: list[SourceCitation]
 
 
-def search_ddgs(query: str, max_results: int = 2) -> list[dict]:
-    with DDGS() as ddgs:
-        return list(ddgs.text(query, max_results=max_results))
-
-
-def _normalized_url(url: str) -> str:
-    parts = urlsplit(url.strip())
-    path = parts.path.rstrip("/")
-    if parts.scheme and parts.netloc and not path:
-        path = "/"
-    return urlunsplit((parts.scheme.lower(), parts.netloc.lower(), path, parts.query, ""))
-
-
 def _bounded_sources(citations: list[SourceCitation]) -> list[SourceCitation]:
-    bounded = []
-    seen = set()
+    bounded, seen = [], set()
     remaining = MAX_TOTAL_CONTENT
     for citation in citations:
-        normalized = _normalized_url(citation.url)
-        if normalized in seen:
+        parts = urlsplit(citation.url.strip())
+        path = parts.path.rstrip("/") or ("/" if parts.scheme and parts.netloc else "")
+        url = urlunsplit((parts.scheme.lower(), parts.netloc.lower(), path, parts.query, ""))
+        if url in seen:
             continue
-        seen.add(normalized)
+        seen.add(url)
         content = citation.content[:min(MAX_SOURCE_CONTENT, remaining)]
         remaining -= len(content)
         bounded.append(citation.model_copy(update={"content": content}))
@@ -51,82 +36,43 @@ def _bounded_sources(citations: list[SourceCitation]) -> list[SourceCitation]:
     return bounded
 
 
-class FirecrawlResearch:
-    def __init__(self, post=None):
-        self.api_key = os.environ.get("FIRECRAWL_API_KEY")
-        self.post = post
+async def lookup_research(url: str, queries: list[str], timeout: float = 10, *, provider=None, directory=None) -> ResearchLookup:
+    if not queries:
+        return ResearchLookup("empty", [])
+    if provider is None or directory is None:
+        return ResearchLookup("unavailable", [])
+    from app.studio.antigravity import AntigravityError
+    from app.studio.direction import ResearchSources
+    from app.studio.harvest import harvest
 
-    async def research(self, url: str, title: str) -> list[SourceCitation]:
-        if not self.api_key:
-            return []
-        endpoint = "https://api.firecrawl.dev/v1/search"
-        options = {
-            "headers": {"Authorization": f"Bearer {self.api_key}", "Content-Type": "application/json"},
-            "json": {
-                "query": title,
-                "limit": 3,
-                "timeout": 10000,
-                "scrapeOptions": {"formats": ["markdown"], "onlyMainContent": True},
-            },
-        }
-        if self.post is None:
-            async with httpx.AsyncClient(timeout=12) as client:
-                response = await client.post(endpoint, **options)
-        else:
-            response = await self.post(endpoint, **options)
-        response.raise_for_status()
-        payload = response.json()
-        citations = []
-        for item in payload.get("data", [])[:3]:
-            claim = item.get("description") or item.get("markdown", "")[:500]
-            citations.append(SourceCitation(
-                url=item.get("url", url),
-                title=item.get("title", title),
-                claim=claim or "Source discovered through Firecrawl",
-                locator=None if item.get("markdown") else "Search result excerpt",
-                content=item.get("markdown") or item.get("description") or "",
-            ))
-        return citations
+    try:
+        response = await provider.generate(
+            "Use the built-in search_web tool on these public queries. Return URLs from actual search results. "
+            "Prefer primary evidence. " + json.dumps(queries),
+            stage="research_sources", schema=ResearchSources,
+        )
+    except AntigravityError as error:
+        if error.category == "search":
+            return ResearchLookup("unavailable", [])
+        raise
+    links = list(dict.fromkeys(ResearchSources.model_validate_json(response).urls))
 
-
-async def _ddgs_citations(url: str, search: str) -> list[SourceCitation]:
-    def run() -> list[SourceCitation]:
-        results = search_ddgs(search)
-        citations = []
-        for item in results:
-            body = item.get("body") or ""
-            citations.append(SourceCitation(
-                url=item.get("href", url),
-                title=item.get("title", search),
-                claim=body or "Source discovered during research",
-                locator="Search result excerpt",
-                content=body,
-            ))
-        return citations
-
-    return await asyncio.to_thread(run)
-
-
-async def lookup_research(url: str, queries: list[str], timeout: float = 10) -> ResearchLookup:
-    providers = [FirecrawlResearch().research] if os.environ.get("FIRECRAWL_API_KEY") else []
-    providers.append(_ddgs_citations)
-    for provider in providers:
-        tasks = [asyncio.create_task(provider(url, query)) for query in queries]
-        if not tasks:
-            return ResearchLookup("empty", [])
+    async def capture(index, link):
         try:
-            results = await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True), timeout=timeout)
-        except TimeoutError:
-            results = [task.result() for task in tasks if task.done() and not task.cancelled() and task.exception() is None]
-            results.append(TimeoutError())
-        citations = _bounded_sources([citation for result in results if isinstance(result, list) for citation in result])
-        if citations:
-            retrieved_at = datetime.now(timezone.utc).isoformat()
-            return ResearchLookup("retrieved", [citation.model_copy(update={"retrieved_at": retrieved_at})
-                                                for citation in citations])
-        if provider is _ddgs_citations:
-            return ResearchLookup("unavailable" if any(isinstance(item, Exception) for item in results) else "empty", [])
-    return ResearchLookup("empty", [])
+            async with asyncio.timeout(timeout):
+                page = await harvest(link, directory / f"research-{index}", record_scroll=False)
+                content = page.dom_copy.strip()[:MAX_SOURCE_CONTENT]
+                if content:
+                    return SourceCitation(url=page.source_url, title=page.title or page.source_url,
+                                          claim=content[:300], content=content,
+                                          retrieved_at=datetime.now(timezone.utc).isoformat())
+        except (TimeoutError, ValueError, RuntimeError, OSError):
+            return None
+        return None
+
+    results = await asyncio.gather(*(capture(i, link) for i, link in enumerate(links, 1)))
+    sources = _bounded_sources([source for source in results if source is not None])
+    return ResearchLookup("retrieved" if sources else ("unavailable" if links else "empty"), sources)
 
 
 async def research_queries(url: str, queries: list[str], timeout: float = 10) -> list[SourceCitation]:

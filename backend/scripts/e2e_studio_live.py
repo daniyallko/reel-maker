@@ -8,16 +8,17 @@ import httpx
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from app.studio.renderer import verify_studio_video
-from app.studio.vision import REQUIRED_CRITERIA
+from app.config import ANTIGRAVITY_MODEL
+from app.studio.timebase import DIRECTED_TARGET_FRAMES, FPS
 
-BASE = "http://127.0.0.1:8000"
+BASE = os.environ.get("STUDIO_TEST_BASE", "http://127.0.0.1:8000").rstrip("/")
 
 
 def main():
     if os.environ.get("STUDIO_LIVE") != "1":
         raise SystemExit("Set STUDIO_LIVE=1 to opt into a model-backed smoke test.")
     topic = os.environ.get("STUDIO_TEST_TOPIC", "").strip()
+    search_public = os.environ.get("STUDIO_TEST_SEARCH_PUBLIC", "1") == "1"
     style = os.environ.get("STUDIO_STYLE", "tech_launch")
     quality_mode = os.environ.get("STUDIO_QUALITY_MODE", "strict")
     with httpx.Client(timeout=120) as client:
@@ -29,6 +30,7 @@ def main():
                     "style": (None, style),
                     "voice": (None, "Fenrir"),
                     "quality_mode": (None, quality_mode),
+                    "search_public": (None, str(search_public).lower()),
                 },
             )
             expected_url = "inline://text"
@@ -47,43 +49,25 @@ def main():
             if snapshot["status"] == "complete":
                 assert snapshot["source_url"] == expected_url, (snapshot["source_url"], expected_url)
                 output = snapshot["output"]
-                assert 30 <= output["duration"] <= 40
-                directed = output.get("production_provider") in {"Antigravity CLI", "AMD TokenLab", "Kimi"}
-                minimum_scenes = 6 if topic and not directed else 4
-                assert minimum_scenes <= len(output["scenes"]) <= 8, len(output["scenes"])
-                assert output["sources"]
-                assert all(scene["source_refs"] for scene in output["scenes"])
-                if topic:
+                assert output["production_provider"] == "Antigravity CLI"
+                assert output["production_models"] == [ANTIGRAVITY_MODEL]
+                assert output["duration"] == DIRECTED_TARGET_FRAMES / FPS
+                assert 4 <= len(output["scenes"]) <= 16
+                assert output["html_url"] and output["review_label"]
+                if snapshot["quality_mode"] == "strict":
+                    assert output["claim_verification"] == "verified"
+                    assert output["review_label"] == "Antigravity CLI-reviewed animation"
+                if topic and search_public:
                     external_sources = [source for source in output["sources"] if source["url"].startswith(("http://", "https://"))]
                     assert external_sources, "Live topic smoke did not use external research"
                     script = output["script"].casefold()
                     for template_copy in ("behind the landing page", "the story behind the page", "the takeaway is simple"):
                         assert template_copy not in script, template_copy
-                scores = output.get("critique_scores", {})
-                if directed:
-                    assert output["html_url"] and output["review_label"]
-                    if snapshot["quality_mode"] == "strict":
-                        assert output.get("claim_verification") == "verified"
-                elif snapshot["quality_mode"] == "strict":
-                    assert len(scores) == 6 and set(scores) == REQUIRED_CRITERIA, scores
-                    assert min(scores.values()) >= 8, scores
-                elif scores:
-                    assert len(scores) == 6 and set(scores) == REQUIRED_CRITERIA, scores
-                    assert min(scores.values()) >= 7, scores
-                else:
-                    assert output.get("review_label") == "Unreviewed draft"
-                project_dir = Path(__file__).resolve().parents[1] / "data" / project_id
-                contact = project_dir / "audit" / "contact-sheet.png"
-                assert contact.exists()
-                if output.get("html_url"):
-                    frame = client.get(f"{BASE}/api/studio/projects/{project_id}/frame")
-                    assert frame.status_code == 200 and "seekTo" in frame.text
-                else:
-                    qa = verify_studio_video(project_dir / "output" / "trailer.mp4")
-                    assert qa.valid, qa.errors
-                    archive = client.get(f"{BASE}/api/studio/projects/{project_id}/download")
-                    assert archive.status_code == 200
-                    assert archive.content[:2] == b"PK"
+                frame = client.get(f"{BASE}/api/studio/projects/{project_id}/frame")
+                assert frame.status_code == 200 and "seekTo" in frame.text
+                editor = client.get(f"{BASE}/api/studio/projects/{project_id}/edit")
+                editor.raise_for_status()
+                assert editor.json()["total_frames"] == DIRECTED_TARGET_FRAMES
                 print({
                     "status": "passed",
                     "project_id": project_id,
@@ -92,8 +76,7 @@ def main():
                     "duration": output["duration"],
                     "scenes": len(output["scenes"]),
                     "sources": len(output["sources"]),
-                    "external_research": bool(topic),
-                    "critique_scores": scores,
+                    "public_research_requested": bool(topic and search_public),
                     "review_label": output.get("review_label"),
                 }, flush=True)
                 return

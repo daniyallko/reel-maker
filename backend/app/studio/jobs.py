@@ -6,7 +6,6 @@ import shutil
 import time
 import uuid
 import zipfile
-from contextlib import nullcontext
 from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
@@ -19,13 +18,14 @@ from app.studio.graph import build_studio_graph
 from app.studio.antigravity import AntigravityProvider
 from app.studio.html_reel import has_motion
 from app.studio.reel_timeline import _atomic_file
-from app.studio.providers import GeminiStudioProvider, MockStudioProvider
+from app.studio.providers import MockStudioProvider
 from app.studio.renderer import SAMPLE_OUTPUT, MotionRenderer
 from app.studio.schemas import HarvestResult, SourceBundle, SourceCitation, StudioAsset, StudioOutput, StudioProjectSnapshot
 from app.studio.sources import ingest_text, ingest_uploads
 from app.studio.urls import validate_public_url
-from app.studio.vision import VisionDirector, director_review_times
-from app.studio.vision_providers import build_vision_router
+from app.studio.vision import director_review_times
+from app.studio.terminal import terminal_context, terminal_event
+from app.studio.timebase import DIRECTED_TARGET_FRAMES
 
 
 @lru_cache(maxsize=8)
@@ -74,6 +74,8 @@ class StudioJob:
     resumable: bool = False
     ai_provider: str = ""
     ai_models: tuple[str, ...] = ()
+    timing_version: int = 2
+    target_frames: int | None = DIRECTED_TARGET_FRAMES
 
     def snapshot(self) -> StudioProjectSnapshot:
         return StudioProjectSnapshot(
@@ -145,7 +147,8 @@ class StudioJobManager:
         request = {"source_url": job.source_url, "source_title": job.source_title, "style": job.style,
                    "voice": job.voice, "quality_mode": job.quality_mode, "created_at": job.created_at,
                    "error": job.error, "status": job.status.value,
-                   "ai_provider": job.ai_provider, "ai_models": job.ai_models}
+                   "ai_provider": job.ai_provider, "ai_models": job.ai_models,
+                   "timing_version": job.timing_version, "target_frames": job.target_frames}
         if bundle:
             request["bundle"] = {
                 **bundle.model_dump(mode="json"),
@@ -170,6 +173,8 @@ class StudioJobManager:
         reason = request.pop("error") or "Generation was interrupted. Resume to reuse completed work."
         status = ProjectStatus.CANCELLED if request.pop("status", None) == "cancelled" else ProjectStatus.FAILED
         request["ai_models"] = tuple(request.get("ai_models") or ())
+        request.setdefault("timing_version", 1)
+        request.setdefault("target_frames", None)
         return StudioJob(id=project_id, directory=directory, events=self._events(project_id), status=status,
                          source_bundle=bundle, assets=bundle.assets.copy() if bundle else [], error=reason,
                          resumable=True, **request)
@@ -204,10 +209,8 @@ class StudioJobManager:
         return job.snapshot()
 
     def _start(self, job: StudioJob, sample: bool):
-        if not job.ai_provider:
-            job.ai_provider = self.settings.effective_studio_provider
-            if job.ai_provider == "antigravity":
-                job.ai_models = AntigravityProvider(self.settings).models
+        job.ai_provider = "antigravity"
+        job.ai_models = AntigravityProvider.models
         if job.resumable and not self._queue().enqueue(job.id):
             raise ValueError("This project is already queued or running.")
         job.status = ProjectStatus.QUEUED
@@ -363,12 +366,11 @@ class StudioJobManager:
                 "image_paths": image_paths,
                 "citations": citations,
             })
-        if self.settings.effective_studio_provider in {"amd", "kimi", "antigravity"}:
-            bundle.citations = [
-                citation.model_copy(update={"content": uploaded_text if citation.url == "inline://uploads"
-                                             else (source or uploaded_text) if citation.url == "inline://text" else ""})
-                for citation in bundle.citations
-            ]
+        bundle.citations = [
+            citation.model_copy(update={"content": uploaded_text if citation.url == "inline://uploads"
+                                         else (source or uploaded_text) if citation.url == "inline://text" else ""})
+            for citation in bundle.citations
+        ]
         bundle.search_public = search_public
         job = StudioJob(
             id=project_id,
@@ -387,18 +389,20 @@ class StudioJobManager:
         return job.snapshot()
 
     async def _run(self, job: StudioJob, sample: bool) -> None:
+        with terminal_context(job.directory.parent, job.id, uuid.uuid4().hex[:12]):
+            await terminal_event("scheduler", "status", "Generation started.")
+            await self._run_active(job, sample)
+
+    async def _run_active(self, job: StudioJob, sample: bool) -> None:
         job.status = ProjectStatus.RUNNING
         started = time.monotonic()
         event_offset = len(job.events.events)
-        selected = job.ai_provider or self.settings.effective_studio_provider
         try:
             if sample and (SAMPLE_OUTPUT / "sample.json").exists():
                 output = await self._replay_sample(job)
-            elif selected in {"amd", "kimi", "antigravity"} and not sample:
-                from app.studio.kimi_only import make_film
+            elif not sample:
+                from app.studio.directed_reel import make_film
                 bundle = job.source_bundle
-                if selected == "kimi" and (not bundle or not bundle.dom_copy or bundle.kind != "text"):
-                    raise ValueError("Kimi-only mode currently accepts a text brief.")
                 brief = bundle.dom_copy if bundle else ""
                 citations = list(bundle.citations) if bundle else []
                 images = list(bundle.image_paths) if bundle else []
@@ -406,7 +410,7 @@ class StudioJobManager:
                     job.assets = bundle.assets.copy()
                 if job.source_url.startswith(("https://", "http://")):
                     await job.events.emit("harvester", "running", "Capturing source text and design references.", 10)
-                    captured = await self._capture_source(job, checkpoint=selected == "antigravity")
+                    captured = await self._capture_source(job, checkpoint=True)
                     brief = "\n\n".join(filter(None, [brief[:8000], f"{captured.title}\n{captured.dom_copy[:9500]}"]))
                     citations.append(SourceCitation(
                         url=captured.source_url, title=captured.title or captured.source_url,
@@ -417,33 +421,22 @@ class StudioJobManager:
                     job.assets.extend(captured.assets)
                 async def progress(stage, message, value):
                     await job.events.emit(stage, "running", message, value)
-                settings = self.settings.model_copy(update={"studio_ai_provider": selected})
-                provider = None
-                if selected == "antigravity":
-                    provider = AntigravityProvider(settings)
-                    if job.ai_models:
-                        provider.models = job.ai_models
-                budget = asyncio.timeout(settings.antigravity_job_seconds) if provider else nullcontext()
+                    await terminal_event(stage, "status", message)
+                settings = self.settings
+                provider = AntigravityProvider(settings)
                 try:
-                    async with budget:
+                    async with asyncio.timeout(settings.antigravity_job_seconds):
                         output = await make_film(
                             settings, job.directory, brief, progress, job.style, citations,
                             job.quality_mode, job.voice, reference_images=images, source_url=job.source_url, provider=provider,
                             search_description=bundle.user_description if bundle else "",
                             search_public=bundle.search_public if bundle else True,
+                            timing_version=job.timing_version,
                         )
                 except TimeoutError as exception:
-                    if provider:
-                        raise RuntimeError("The Antigravity reel reached its overall deadline. Resume to reuse completed stages.") from exception
-                    raise
+                    raise RuntimeError("The Antigravity reel reached its overall deadline. Resume to reuse completed stages.") from exception
             else:
-                provider = MockStudioProvider() if sample else GeminiStudioProvider(self.settings.gemini_api_key or "", settings=self.settings)
-                graph = build_studio_graph(
-                    provider,
-                    MotionRenderer(),
-                    None if sample else VisionDirector(provider.client, router=build_vision_router(self.settings, provider.client)),
-                    sample=sample,
-                )
+                graph = build_studio_graph(MockStudioProvider(), MotionRenderer(), sample=True)
                 result = await graph.ainvoke({
                     "project_id": job.id,
                     "project_dir": job.directory,
@@ -461,6 +454,7 @@ class StudioJobManager:
             if job.resumable:
                 self._request_path(job.id).unlink(missing_ok=True)
             await job.events.emit("premiere", "complete", "Your motion reel is ready.", 100, payload={"output": output.model_dump()})
+            await terminal_event("premiere", "exit", "Your motion reel is ready.")
         except Exception as error:
             message = str(error) or type(error).__name__
             job.status = ProjectStatus.FAILED
@@ -470,6 +464,7 @@ class StudioJobManager:
             except OSError:
                 logging.getLogger(__name__).warning("Could not checkpoint project %s", job.id)
             await job.events.emit("pipeline", "failed", message, 100, can_resume=job.resumable)
+            await terminal_event("pipeline", "error", message, stream="stderr")
         finally:
             events = job.events.events[event_offset:]
             if events:

@@ -1,4 +1,4 @@
-import asyncio
+import wave
 import subprocess
 from pathlib import Path
 
@@ -8,7 +8,6 @@ from app.media.probe import media_duration
 from app.schemas import AudioTimeline, TrailerEDL, VoiceCue
 
 BACKEND_DIR = Path(__file__).resolve().parent.parent.parent
-VOICE = "en-US-ChristopherNeural"
 
 
 class AudioProducer:
@@ -20,7 +19,7 @@ class AudioProducer:
         for index, segment in enumerate(segment for segment in edl.segments if segment.voiceover):
             text = segment.voiceover or ""
             available = segment.end - segment.start
-            line_path = audio_dir / f"voice-{index:02d}.{'wav' if sample else 'mp3'}"
+            line_path = audio_dir / f"voice-{index:02d}.wav"
             try:
                 if sample:
                     self._offline_voice(text, line_path, audio_dir / f"voice-{index:02d}.txt")
@@ -101,9 +100,10 @@ class AudioProducer:
 
     @staticmethod
     def _neural_voice(text: str, path: Path) -> None:
-        import edge_tts
+        from app.config import get_settings
+        from app.studio.directed_reel import _select_piper_voice, load_piper_voice
 
-        async def save() -> None:
-            await edge_tts.Communicate(text, VOICE, rate="-8%").save(str(path))
-
-        asyncio.run(save())
+        model = _select_piper_voice(get_settings(), "Lessac")
+        voice = load_piper_voice(model, model.stat().st_mtime_ns)
+        with wave.open(str(path), "wb") as output:
+            voice.synthesize_wav(text, output)

@@ -16,6 +16,8 @@ from pydantic import BaseModel, Field, model_validator
 
 from app.media.probe import media_duration
 from app.studio.asset_library import inline_local_assets, load_asset_library, resolve_asset_file
+from app.studio.timebase import DIRECTED_TARGET_FRAMES
+from app.studio.terminal import terminal_context, terminal_event
 from app.studio.audio import music_for_style
 from app.studio.cinematic import inline_script_json
 from app.studio.export_queue import ExportQueue, LEASE_SECONDS, WORKER_HEARTBEAT_SECONDS
@@ -197,7 +199,7 @@ def editor_payload(directory, board, edits):
         if match:
             stills.append({"frame": round(float(match[1]) * FPS), "url": f"/media/{directory.name}/audit/{path.name}"})
     return {
-        **edits.model_dump(), "clips": clips, "total_frames": total,
+        **edits.model_dump(), "clips": clips, "total_frames": total, "fps": FPS, "max_total_frames": DIRECTED_TARGET_FRAMES,
         "tracks": resolve_tracks(board, edits.design, clips, total),
         "source_clips": [clip.model_dump() for clip in source_clips(board)],
         "captions": map_captions(cues, clips, edits.design),
@@ -212,10 +214,10 @@ def editor_payload(directory, board, edits):
 
 
 TRANSITION_BRIDGE = """
-window.setReelTransition = (transition, localFrame) => {
+window.setReelTransition = (transition, localFrame, frames = 8) => {
   const stage = document.getElementById('reel-picture') || document.getElementById('stage') || document.querySelector('.stage') || document.body;
   if (!stage) return;
-  const p = Math.min(1, (localFrame + 1) / 8);
+  const p = frames ? Math.min(1, (localFrame + 1) / frames) : 1;
   stage.style.opacity = p < 1 && transition === 'dissolve' ? String(0.35 + 0.65 * p) : '';
   stage.style.translate = p < 1 && transition === 'whip' ? `${((1 - p) * 6).toFixed(2)}%` : '';
   stage.style.clipPath = p < 1 && transition === 'wipe' ? `inset(0 ${((1 - p) * 100).toFixed(1)}% 0 0)` : '';
@@ -239,7 +241,7 @@ def mapped_motion(html, clips):
     const localF = Math.max(0, Math.min(clipDur - 1, frame - clip.offset));
     const mappedFrame = clip.picture_frames?.[localF] ?? Math.min(clip.end - 1, clip.start + localF);
     const out = sourceSeek(mappedFrame / {FPS});
-    window.setReelTransition(clip.offset > 0 ? clip.transition : 'cut', localF);
+    window.setReelTransition(clip.offset > 0 ? clip.transition : 'cut', localF, clip.transition_frames);
     return out;
   }};
 }})();
@@ -368,11 +370,11 @@ window.addEventListener('message', (event) => {
     return;
   }
   if (event.data?.type !== 'link2reel-frame') return;
-  const { time, font, notify, caption, transition, localFrame, editTime } = event.data;
+  const { time, font, notify, caption, transition, localFrame, transitionFrames, editTime } = event.data;
   if (font !== selection) window.setReelFont(font);
   if (typeof time === 'number' && Number.isFinite(time)) {
     window.seekTo?.(time);
-    window.setReelTransition(transition, localFrame);
+    window.setReelTransition(transition, localFrame, transitionFrames);
     window.setReelOverlay?.(editTime);
     if ('caption' in event.data) window.setReelCaption(caption);
     if (notify) requestAnimationFrame(() => parent.postMessage({ type: 'link2reel-painted', time }, '*'));
@@ -475,14 +477,14 @@ class ReelExports:
         voice = directory / "audio/narration.wav"
         with voice.open("rb") as source_file:
             digest = hashlib.file_digest(source_file, "sha256").hexdigest()
-            use_edited = edited or board is None
+            use_edited = edited or board is None or (plan is not None and plan.directed_motion)
             request = ExportRequest(
                 html=html,
                 board=board,
                 shot_plan=plan,
                 overlays=timeline_overlays(directory, design),
                 design=design,
-                edited=edited,
+                edited=use_edited,
                 cues=reel_cues(directory, source) if use_edited else [],
                 durations=[] if use_edited else load_durations(directory, source),
                 voice_digest=digest,
@@ -577,7 +579,14 @@ class ReelExports:
                         stale.with_suffix(".ass").unlink(missing_ok=True)
                     request = ExportRequest.model_validate_json(payload)
                     wait = max(0, time.time() - enqueued_at)
-                    await self._render(directory, revision, owner, request, queue, wait)
+                    with terminal_context(directory.parent, directory.name, f"export-{revision}"):
+                        await terminal_event("export", "status", "Preparing the approved picture and audio revision.")
+                        try:
+                            await self._render(directory, revision, owner, request, queue, wait)
+                        except Exception:
+                            await terminal_event("export", "error", "The export failed. Try downloading it again.", stream="stderr")
+                            raise
+                        await terminal_event("export", "exit", "Export verified and ready to download.")
                 except asyncio.CancelledError:
                     queue.finish(directory.name, revision, owner, "queued")
                     raise

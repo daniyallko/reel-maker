@@ -5,6 +5,7 @@ import asyncio
 import hashlib
 import math
 import re
+import shlex
 import tempfile
 
 from playwright.async_api import async_playwright
@@ -12,6 +13,7 @@ from playwright.async_api import async_playwright
 from app.media.probe import probe_media
 from app.schemas import QAResult
 from app.studio.schemas import Storyboard, StudioAsset, StudioAudio, StudioOutput
+from app.studio.terminal import terminal_event
 from app.studio.urls import configure_offline_page, localize_motion_html
 
 SAMPLE_OUTPUT = Path(__file__).resolve().parents[2] / "assets" / "link2reel" / "sample-output"
@@ -82,11 +84,24 @@ def caption_cues(storyboard: Storyboard, durations: list[float]):
         if storyboard.directed_motion:
             groups = []
             phrase = []
-            for word in words:
-                if phrase and (len(phrase) == 4 or len(" ".join([*phrase, word])) > 25):
+            modern = getattr(storyboard, "timing_version", 1) == 2
+            limit = (5, 32) if modern else (4, 25)
+            punctuation = (".", ",", "!", "?", ";", ":")
+            for position, word in enumerate(words):
+                if phrase and (len(phrase) >= limit[0] or len(" ".join([*phrase, word])) > limit[1]):
+                    lone_word = position == len(words) - 1 or word.endswith(punctuation)
+                    if modern and len(phrase) > 1 and (lone_word or word.lower().strip(".,!?") in {"up", "off", "out", "back", "down"}
+                                                       or phrase[-1].lower() in {"a", "an", "the", "and", "to", "with"}):
+                        tail = phrase.pop()
+                        groups.append(" ".join(phrase))
+                        phrase[:] = [tail]
+                    else:
+                        groups.append(" ".join(phrase))
+                        phrase.clear()
+                phrase.append(word)
+                if modern and len(phrase) > 1 and word.endswith(punctuation):
                     groups.append(" ".join(phrase))
                     phrase.clear()
-                phrase.append(word)
             if phrase:
                 groups.append(" ".join(phrase))
             words = groups
@@ -215,14 +230,27 @@ async def render_directed_preview(html: str, storyboard: Storyboard, audio: Stud
 
 
 async def stream_motion_to_ffmpeg(html: str, project_dir: Path, storyboard: Storyboard, command: list[str]) -> None:
+    command = [command[0], "-nostats", "-progress", "pipe:1", *command[1:]]
+    await terminal_event("export", "command", shlex.join(command))
     process = await asyncio.create_subprocess_exec(
         *command,
         stdin=asyncio.subprocess.PIPE,
-        stdout=asyncio.subprocess.DEVNULL,
+        stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
     )
     assert process.stdin is not None and process.stderr is not None
     stderr = asyncio.create_task(process.stderr.read())
+
+    async def report_progress():
+        frames = 0
+        async for line in process.stdout:
+            key, _, value = line.decode("ascii", errors="replace").strip().partition("=")
+            if key == "frame" and value.isdecimal():
+                frames = int(value)
+            if key == "progress":
+                await terminal_event("export", "output", f"Encoded {frames}/{frame_count(storyboard)} frames.", stream="stdout")
+
+    reporter = asyncio.create_task(report_progress())
     try:
         async with asyncio.timeout(600), async_playwright() as playwright:
             browser = await playwright.chromium.launch()
@@ -242,12 +270,15 @@ async def stream_motion_to_ffmpeg(html: str, project_dir: Path, storyboard: Stor
                 server.close()
             await process.wait()
             if process.returncode:
+                await terminal_event("export", "error", (await stderr).decode("utf-8", errors="replace")[-2000:], stream="stderr")
                 raise RuntimeError((await stderr).decode("utf-8", errors="replace")[-5000:])
+            await terminal_event("export", "exit", "FFmpeg exited with status 0.")
     finally:
         if process.returncode is None:
             process.kill()
             await process.wait()
         await stderr
+        await reporter
 
 
 class MotionRenderer:

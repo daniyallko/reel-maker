@@ -18,7 +18,7 @@ from app.studio.html_reel import (
     standalone_motion_document,
     write_json,
 )
-from app.studio.kimi_only import compose_film_html
+from app.studio.directed_reel import compose_film_html
 from app.studio.providers import fallback_visuals
 from app.studio.reel_timeline import (
     FPS,

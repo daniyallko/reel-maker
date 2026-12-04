@@ -15,6 +15,7 @@ import {
   saveProjectLook,
   setShotLock,
   shotPreviewUrl,
+  updateShotEvent,
   uploadProjectAsset,
   voiceTakeAudioUrl,
 } from "@/lib/api";
@@ -444,10 +445,10 @@ export function ShotInspector({
             <input
               type="number"
               min={15}
-              max={1200}
+              max={Math.max(15, (editor.max_total_frames ?? 1800) - shotPlan.shots.reduce((total, item) => total + item.duration_frames, 0) + shot.duration_frames)}
               step={5}
               value={durationFrames}
-              onChange={(event) => setDurationFrames(Math.max(15, Math.min(1200, Number(event.target.value) || 15)))}
+              onChange={(event) => setDurationFrames(Math.max(15, Math.min(Number(event.target.max), Number(event.target.value) || 15)))}
             />
           </label>
           <label>
@@ -816,6 +817,28 @@ export function ShotInspector({
           </button>
         </div>
       </fieldset>
+
+      {!!shot.events?.length && (
+        <details className="shot-inspector-panel">
+          <summary>Motion and sound cues</summary>
+          <div className="shot-look-sliders">
+            {shot.events.map((cue) => (
+              <form key={`${shot.shot_id}-${cue.id}-${cue.frame}`} onSubmit={(event) => {
+                event.preventDefault();
+                const frame = Number(new FormData(event.currentTarget).get("frame"));
+                void runAction(() => updateShotEvent(id, shot.shot_id, cue.id, editor.revision, frame));
+              }}>
+                <label>
+                  {cue.id.replace(/[_-]/g, " ")} frame{cue.estimated ? " (estimated)" : ""}
+                  <input name="frame" type="number" required min={0} max={shot.duration_frames - 1}
+                    defaultValue={cue.frame} disabled={actionsDisabled || shot.locked} />
+                </label>
+                <button type="submit" className="btn btn-secondary" disabled={actionsDisabled || shot.locked}>Save cue</button>
+              </form>
+            ))}
+          </div>
+        </details>
+      )}
 
       <details className="shot-inspector-panel">
       <summary>Audio and voice</summary>

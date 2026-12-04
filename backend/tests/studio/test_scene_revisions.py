@@ -5,7 +5,7 @@ import pytest
 from app.config import Settings
 from app.studio.direction import DirectedReview
 from app.studio.html_reel import ReelNoteInput, add_note, load_motion, read_edits, write_json
-from app.studio.kimi_only import compose_film_html
+from app.studio.directed_reel import compose_film_html
 from app.studio.motion import sanitize_motion_html
 from app.studio.motion_recipes import MotionRecipe, VectorLayer
 from app.studio.providers import mock_storyboard

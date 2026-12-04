@@ -29,7 +29,7 @@ The launcher defaults to 3 GiB (`CUTLINE_MEMORY_MAX`) and limits native worker t
 NODE_OPTIONS=--max-old-space-size=1536 npm --prefix frontend run dev -- --hostname 0.0.0.0 --port 3000
 ```
 
-Set `GEMINI_API_KEY` in `backend/.env`. Optional: set `FIRECRAWL_API_KEY` to use Firecrawl search for faster, sourced research. Without it, bounded DDGS queries provide external retrieval when available. Failed retrieval falls back to supplied evidence and is labeled deterministic; it is not reported as external research. Use **Watch portfolio demo** for the offline sample.
+Sign in to Antigravity CLI under the Linux or WSL user running the backend. Use **Watch portfolio demo** for the offline sample.
 
 ## 2026 model stack
 
@@ -41,9 +41,9 @@ Provider failures have deterministic visual, audio, script, and motion fallbacks
 
 ## Production graph
 
-1. **Research:** Playwright captures available website screenshots, brand palette/fonts/copy, source images, and a four-second scroll video. Every non-sample input receives bounded external query retrieval; uploaded evidence is retained and citations are deduplicated.
-2. **Storyboard:** Gemini writes 6–8 researched scenes when available. The public schema accepts 4–8 contiguous scenes for legacy compatibility. Each scene cites evidence and declares its visual type, layout, camera, animation, transition, and SFX.
-3. **Assets:** The scene builder creates one matching primary asset per scene plus a separate cover. It routes screenshots, source images, generated art, kinetic typography, diagrams, and data scenes without reusing unrelated sample imagery.
+1. **Research:** Playwright captures the public page and supplied evidence. Antigravity can discover supporting URLs when its built-in web search is available.
+2. **Storyboard:** Hydrogen XHigh writes the outline, evidence, shot direction, and timing windows for a 60-second reel. Each beat specifies what changes on screen and what proves it.
+3. **Assets:** The scene builder composes native CSS 3D, motion graphics, and approved source assets. The cover comes from a captured frame.
 4. **Narration and timing:** TTS produces measured scene segments. The timeline retimes scenes around complete narration, pads and concatenates segment audio, and selects music from the requested style. Estimated word captions remain inside their measured scene audio; they are not exact TTS timestamps.
 5. **Motion and creative QA:** Deterministic single-file HTML exposes `window.seekTo(t)`. Review frames include the hook pair, every scene midpoint, and the final frame, capped at 12. One audit/revision cycle scores typography/contrast, safe-zone compliance, editorial craft, visual momentum, narrative alignment, and asset relevance.
 6. **Browser reel and export:** The dashboard loads the motion HTML, aligned narration, music, and time-coded captions. You can step through frames, change typography and the soundtrack, and save suggestions on individual frames. **Open HTML in new tab** opens the saved design in a standalone player. **Download video** queues a 1080×1920, 30fps MP4 and reuses a finished export with the same design.
@@ -54,11 +54,11 @@ The filmstrip shows frames from the motion composition and a narration waveform.
 
 Automatic scores vary by reel and respond to its scene timing. Use **Try another score**, then play the reel to audition it. The dashboard, standalone player, and MP4 use the same audio mix. **Download video** renders the saved revision on demand.
 
-AMD TokenLab and Kimi can return vector layers in the storyboard for local animation. The studio requests custom motion code for other shots and reviews frames around cuts. Failed jobs in these modes expose **Resume generation** and reuse cached model and speech results when their inputs match.
+**Build log** shows the active Antigravity stage, accepted responses, narration activity, and FFmpeg progress. Failed jobs expose **Resume generation** and reuse compatible checkpoints.
 
 ## Antigravity CLI
 
-Install and sign in to Antigravity CLI under the same Linux or WSL user that runs FastAPI. Set `STUDIO_AI_PROVIDER=antigravity` in `backend/.env`. The backend finds `agy` on `PATH` or in `~/.local/bin`. Set `ANTIGRAVITY_CLI_PATH` to use a different installation. Antigravity handles story, research direction, motion, and image review. Piper, Chromium, and FFmpeg handle the media locally.
+Install and sign in to Antigravity CLI under the same Linux or WSL user that runs FastAPI. Check that `agy models` includes `gemini-4-hydrogen-xhigh`. The backend finds `agy` on `PATH` or in `~/.local/bin`. Set `ANTIGRAVITY_CLI_PATH` to use a different installation. Piper, Chromium, and FFmpeg handle media locally. Install the Piper voice with `python -m piper.download_voices --data-dir data/localvoices en_US-lessac-high` from the backend directory, or use the `localvoices` subdirectory of your configured data directory.
 
 When a reel starts, Antigravity refines the brief using the description and supporting attachments. For web research, the application supplies Antigravity with the description separately and runs the resulting public-topic queries through the configured web search. Extractable PDF, DOCX, TXT, and Markdown are supported. Expand **Enhanced brief** in the completed project to review the direction used for the storyboard.
 
@@ -74,29 +74,20 @@ Strict directed reels verify the wording of narration and visible claims against
 | Direct voice and score | [reel-voice-score](backend/app/studio/skills/reel-voice-score/SKILL.md) |
 | Verify actual frames | [reel-review](backend/app/studio/skills/reel-review/SKILL.md) |
 
-The backend supplies the matching `SKILL.md` instructions to the headless CLI or ACP request. For manual Antigravity sessions, copy an individual skill folder to your workspace's `.agents/skills/` directory. [Antigravity skills](https://antigravity.google/docs/skills)
+The backend supplies the matching `SKILL.md` instructions to each Antigravity CLI request. Text stages use stream JSON. Image-based review uses isolated ACP sessions with Hydrogen XHigh. For manual Antigravity sessions, copy an individual skill folder to your workspace's `.agents/skills/` directory. [Antigravity skills](https://antigravity.google/docs/skills) · [ACP](https://antigravity.google/docs/cli/acp/)
 
 The [Oracle and Cloudflare Pages setup](deploy/oracle/README.md) includes the systemd service, Pages build settings, private proxy credentials, and deployment checks.
 
 ## Studio API
 
-### AMD TokenLab
-
-Add `AMD_TOKENLAB_API_KEY` to `backend/.env` and restart the backend. New studio reels use AMD TokenLab at `https://api.tokenlab.amd.com/v1` for the storyboard, Canvas motion, and visual review. The job stays on AMD through any revision. Piper narrates locally and Chromium and FFmpeg render the MP4. Install the backend's `kimi-local-voice` extra and download the local voice using the command below.
-
-The default text model is `DeepSeek-V4.1-Flash` and the default vision model is `Gemma-4-31B-IT`. Use `AMD_TOKENLAB_TEXT_MODEL` and `AMD_TOKENLAB_VISION_MODEL` to select models listed for your TokenLab account. See the [implementation plan](docs/amd-tokenlab-plan.md) and the [AMD TokenLab portal](https://notebooks.amd.com/tokenlab).
-
-### Kimi-only text reels
-
-Set `STUDIO_KIMI_ONLY=true` and `MOONSHOT_API_KEY` in the backend environment. Install the backend's `kimi-local-voice` extra, then run `python -m piper.download_voices --data-dir data/localvoices en_US-lessac-high` from the backend directory. With a custom data directory, put the model in its `localvoices` subdirectory. Restart the backend and submit a text brief in the composer.
-
-In this mode Kimi writes the shot plan, generates deterministic Canvas animation and reviews the graphics before the browser reel opens. Piper records narration locally. Chromium and FFmpeg encode the MP4 when requested, followed by technical media checks.
+Antigravity Hydrogen XHigh is the AI integration. The [provider archive](archive/non-antigravity-integrations/ARCHIVE.md) records the retired integrations and the revision they came from.
 
 - `POST /api/studio/projects/inputs` — multipart `source`, `style`, `voice`, `quality_mode`, and optional `files`
 - `POST /api/studio/projects` — legacy JSON `{url, style, voice, quality_mode}`
 - `POST /api/studio/projects/sample` — instant offline demo
 - `GET /api/studio/projects/{id}` — project and output snapshot
 - `GET /api/studio/projects/{id}/events` — buffered SSE with replay and `Last-Event-ID`
+- `GET /api/studio/projects/{id}/terminal` — editor-only execution log with SSE replay
 - `GET /api/studio/projects/{id}/edit` — saved design, captions, and frame suggestions
 - `POST /api/studio/projects/{id}/exports` — request an MP4 for the chosen font and soundtrack
 - `GET /api/studio/projects/{id}/download` — ZIP for legacy pre-rendered projects
@@ -128,7 +119,7 @@ node tests/studio-e2e.mjs
 CUTLINE_EDITOR_TEST_PROJECT=PROJECT_ID node tests/editor-scrub-bench.mjs
 ```
 
-The browser suite requires this checkout's backend on port 8000 and frontend on port 3000. Live provider smoke is separate from offline verification. The URL check uses `https://example.com` by default; set `STUDIO_TEST_URL` to test another domain. The topic check posts multipart input and requires external evidence, 6–8 cited scenes, and all six strict audit scores when strict mode is selected.
+The browser suite requires this checkout's backend on port 8000 and frontend on port 3000. The optional live smoke checks Hydrogen XHigh, the 1,800-frame HTML composition, and strict claim and visual review when strict mode is selected. Set `STUDIO_TEST_URL` for a source page or `STUDIO_TEST_TOPIC` for a multipart text brief. For a fictional or private brief, set `STUDIO_TEST_SEARCH_PUBLIC=0`.
 
 ```bash
 cd backend

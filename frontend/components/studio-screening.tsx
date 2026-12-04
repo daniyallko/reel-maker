@@ -1,16 +1,14 @@
 "use client";
 
-import { ArrowClockwise, Check, CircleNotch, XCircle } from "@phosphor-icons/react";
-import { AnimatePresence, motion } from "motion/react";
+import { ArrowClockwise, XCircle } from "@phosphor-icons/react";
 import { useState } from "react";
 import { cancelReel, resumeReel } from "@/lib/api";
 import type { StudioProjectSnapshot } from "@/lib/types";
 import type { ConnectionState } from "@/lib/use-project-events";
-import { useMotionPreference as useReducedMotion } from "@/lib/use-motion-preference";
-import { DEFAULT_SETTINGS, type GlyphSettings, type SpeciesKey } from "@/lib/glyph-animals";
+import { DEFAULT_SETTINGS } from "@/lib/glyph-animals";
 import { GlyphCanvas } from "./glyph-canvas";
-import { GlyphTweaks } from "./glyph-tweaks";
 import { Button } from "./ui";
+import { BuildTerminal } from "./build-terminal";
 
 const AGENTS = [
   ["harvester", "Web Harvester"],
@@ -27,12 +25,9 @@ const AGENTS = [
 ] as const;
 
 export function StudioScreening({ project, connection, onRetry, error }: { project: StudioProjectSnapshot | null; connection: ConnectionState; onRetry: () => void; error?: string }) {
-  const [species, setSpecies] = useState<SpeciesKey>("moth");
-  const [settings, setSettings] = useState<GlyphSettings>(DEFAULT_SETTINGS);
   const [resuming, setResuming] = useState(false);
   const [cancelling, setCancelling] = useState(false);
   const [resumeError, setResumeError] = useState("");
-  const reduceMotion = Boolean(useReducedMotion());
   const events = project?.events ?? [];
   const latest = events.at(-1);
   const progress = latest?.progress ?? 0;
@@ -78,8 +73,7 @@ export function StudioScreening({ project, connection, onRetry, error }: { proje
 
   return (
     <div className="glyph-page">
-      <GlyphCanvas species={species} settings={settings} />
-      <GlyphTweaks settings={settings} onChange={(key, value) => setSettings((current) => ({ ...current, [key]: value }))} species={species} />
+      <GlyphCanvas species="moth" settings={DEFAULT_SETTINGS} />
       <div className="glyph-page-content">
         <div className="screening-heading mb-8 border-b border-white/10 pb-6">
           <p className="mono mb-3 text-[11px] tracking-[.14em] text-white/55">{connectionLabel.toUpperCase()} / {Math.round(progress)}%</p>
@@ -110,12 +104,18 @@ export function StudioScreening({ project, connection, onRetry, error }: { proje
               {resumeError && <p className="mt-3 text-sm">{resumeError}</p>}
             </section>
           ) : null}
-          <div className="grid items-start gap-6 lg:grid-cols-12">
-            <section id="source-assets" className="studio-panel p-4 sm:p-5 lg:col-span-8" aria-label="Source asset contact sheet">
+          <div className="screening-workbench">
+            <div className="screening-terminal">
+              <p className="screening-stage">{currentLabel}</p>
+              {project?.id ? (project.can_view_terminal === false ? <p role="status">{latest?.message}</p>
+                : <BuildTerminal key={project.id} id={project.id} latest={latest?.message} />)
+                : <p role="status">Waiting for the backend to accept this project…</p>}
+            </div>
+            <section id="source-assets" className="studio-panel p-4 sm:p-5" aria-label="Source asset contact sheet">
               <div className="mb-4 flex items-end justify-between gap-3">
                 <div>
                   <p className="mono text-[11px] text-white/55">SOURCE CONTACT SHEET</p>
-                  <h2 className="mt-1 text-xl">Real assets, not fake UI</h2>
+                  <h2 className="mt-1 text-xl">Source assets</h2>
                 </div>
                 <span className="metadata">{project?.assets.length ?? 0} ASSETS</span>
               </div>
@@ -131,7 +131,7 @@ export function StudioScreening({ project, connection, onRetry, error }: { proje
                     <figcaption className="absolute inset-x-0 bottom-0 bg-black/75 px-2 py-1.5 text-[11px] text-white/75">{asset.label}</figcaption>
                   </figure>
                 ))}
-                {!project?.assets.length && Array.from({ length: 6 }, (_, index) => <div key={index} className="aspect-[4/3] animate-pulse rounded-lg bg-white/5" />)}
+                {!project?.assets.length && <p className="col-span-full text-sm text-white/65">Source assets appear here as they are ready.</p>}
               </div>
               {audioPreview && (
                 <div className="mt-4 border-t border-white/10 pt-4">
@@ -141,47 +141,6 @@ export function StudioScreening({ project, connection, onRetry, error }: { proje
               )}
             </section>
 
-            <aside id="agent-telemetry" className="studio-panel p-4 sm:p-5 lg:col-span-4" aria-label="Current production process">
-              <p className="mono mb-4 text-[11px] text-white/55">CURRENT PROCESS</p>
-              <AnimatePresence mode="wait" initial={false}>
-                <motion.div
-                  key={current?.id ?? "waiting"}
-                  initial={reduceMotion ? false : { opacity: 0, y: 12 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  exit={reduceMotion ? undefined : { opacity: 0, y: -12 }}
-                  transition={{ duration: reduceMotion ? 0 : 0.24, ease: "easeOut" }}
-                  className="min-h-32"
-                >
-                  <span className="mb-4 inline-flex" role="img" aria-label={`${currentLabel} ${current?.status === "running" ? "executing" : current?.status ?? "pending"}`}>
-                    {current?.status === "running" ? <CircleNotch size={24} className={reduceMotion ? "text-white" : "animate-spin text-white"} /> : current?.status === "complete" ? <Check size={24} /> : current?.status === "failed" ? <XCircle size={24} /> : <CircleNotch size={24} className="text-white/25" />}
-                  </span>
-                  <h2 className="text-xl">{currentLabel}</h2>
-                  <p className="mt-2 text-sm leading-6 text-white/55">{current?.message ?? "Preparing the source bundle…"}</p>
-                  <p className="mono mt-4 text-[10px] text-white/35">{current ? `EVENT #${String(current.id).padStart(6, "0")} / ${current.status.toUpperCase()} / ${current.progress}%` : "WAITING FOR BACKEND RESPONSE"}</p>
-                </motion.div>
-              </AnimatePresence>
-            </aside>
-            <section className="studio-panel overflow-hidden lg:col-span-12" aria-labelledby="backend-stream-title">
-              <div className="flex flex-wrap items-end justify-between gap-3 border-b border-white/10 px-4 py-4 sm:px-5">
-                <div>
-                  <p className="mono text-[11px] text-white/55">BACKEND RESPONSE STREAM</p>
-                  <h2 id="backend-stream-title" className="mt-1 text-xl">Live execution log</h2>
-                </div>
-                <p className="mono text-[11px] text-white/55">SSE / {connection.toUpperCase()} / {events.length} EVENTS</p>
-              </div>
-              <div role="log" aria-label="Backend response stream" aria-live="polite" aria-relevant="additions text" className="mono max-h-80 overflow-y-auto bg-black/50 px-4 py-2 text-[11px] sm:px-5">
-                {events.length ? events.slice(-12).map((event) => {
-                  const timestamp = new Date(event.timestamp * 1000).toISOString();
-                  return (
-                    <article key={event.id} className="grid gap-2 border-b border-white/10 py-3 last:border-b-0 md:grid-cols-[220px_1fr_auto] md:items-start">
-                      <p className="text-white/45">#{String(event.id).padStart(6, "0")} / {event.agent}</p>
-                      <p className="leading-5 text-white/85">{event.message}</p>
-                      <p className="text-white/45 md:text-right">{event.status.toUpperCase()} / {event.progress}% / <time dateTime={timestamp}>{timestamp.slice(11, 19)} UTC</time></p>
-                    </article>
-                  );
-                }) : <p className="py-4 text-white/45">Awaiting backend response…</p>}
-              </div>
-            </section>
           </div>
         </>
       </div>

@@ -32,7 +32,7 @@ def error(status: int, message: str) -> HTTPException:
 
 @router.get("/health")
 def health():
-    return {"status": "ok", "gemini": settings.gemini_enabled, "studio_provider": settings.effective_studio_provider, "sample": True}
+    return {"status": "ok", "studio_provider": "antigravity", "sample": True}
 
 
 @router.get("/ready")
@@ -46,10 +46,8 @@ async def readiness():
         binaries_ready = all(shutil.which(binary) for binary in ("ffmpeg", "ffprobe"))
         async with asyncio.timeout(4), async_playwright() as playwright:
             browser_ready = Path(playwright.chromium.executable_path).is_file()
-        provider = settings.effective_studio_provider
-        voice_ready = provider not in {"antigravity", "amd", "kimi"} or any(
-            (settings.data_dir / "localvoices").glob("*.onnx"))
-        agy_ready = provider != "antigravity" or bool(
+        voice_ready = any((settings.data_dir / "localvoices").glob("*.onnx"))
+        agy_ready = bool(
             shutil.which(os.path.expanduser(settings.antigravity_cli_path)) or
             settings.antigravity_cli_path == "agy" and shutil.which(Path.home() / ".local/bin/agy"))
         export_ready = settings.studio_export_worker == "inline" or await asyncio.to_thread(
@@ -74,11 +72,8 @@ async def create_project(
     notes: str = Form(""),
     voice_note: UploadFile | None = File(None),
 ):
-    antigravity = settings.effective_studio_provider == "antigravity"
-    if antigravity and voice_note:
+    if voice_note:
         raise error(422, "Enter your director notes as text when using Antigravity.")
-    if not antigravity and not settings.gemini_enabled:
-        raise error(503, "GEMINI_API_KEY is required for your own media. Sample mode works without it.")
     cast_names = [name.strip() for name in cast.split(",") if name.strip()][:12]
     if not cast_names:
         raise error(422, "Add at least one cast member.")

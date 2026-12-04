@@ -39,6 +39,9 @@ async def _synthesize_scene(index: int, scene, storyboard: Storyboard, audio_dir
                             indexed=False) -> tuple[Path, float, str | None]:
     target = scene.end - scene.start
     path = audio_dir / f"scene-{index:02d}.wav"
+    if getattr(storyboard, "timing_version", 1) == 2 and not scene.narration.strip():
+        AudioProducer._silent(path, 1 / 30)
+        return path, 0.0, None
     voice_label = None
     try:
         if tts_call is None:
@@ -59,7 +62,7 @@ async def _synthesize_scene(index: int, scene, storyboard: Storyboard, audio_dir
         voice_label = "Flite · offline preview"
         AudioProducer._offline_voice(scene.narration, path, audio_dir / f"scene-{index:02d}.txt")
         measured = media_duration(path)
-    if measured > target:
+    if measured > target and getattr(storyboard, "timing_version", 1) == 1:
         if storyboard.directed_motion and measured > target * 1.10:
             raise NarrationOverrun(index, measured, target)
         adjusted = audio_dir / f"scene-{index:02d}-fit.wav"

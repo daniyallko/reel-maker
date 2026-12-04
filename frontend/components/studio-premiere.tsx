@@ -11,14 +11,16 @@ import { CurtainModal } from "./curtain-modal";
 import { PosterTilt } from "./poster-tilt";
 import { SceneTimeline } from "./scene-timeline";
 import { HtmlReel } from "./html-reel";
+import { BuildTerminal } from "./build-terminal";
 
-export function StudioPremiere({ output, sourceUrl, projectId }: { output: StudioOutput; sourceUrl?: string; projectId?: string }) {
+export function StudioPremiere({ output, sourceUrl, projectId, showBuildLog = true }: { output: StudioOutput; sourceUrl?: string; projectId?: string; showBuildLog?: boolean }) {
   const video = useRef<HTMLVideoElement>(null);
   const [species, setSpecies] = useState<SpeciesKey>("moth");
   const [settings, setSettings] = useState<GlyphSettings>(DEFAULT_SETTINGS);
   const [currentTime, setCurrentTime] = useState(0);
   const [notice, setNotice] = useState("");
   const [inspecting, setInspecting] = useState(false);
+  const [logOpen, setLogOpen] = useState(false);
   const editable = Boolean(output.html_url && projectId);
   const isWebSource = Boolean(sourceUrl?.startsWith("http://") || sourceUrl?.startsWith("https://"));
 
@@ -111,6 +113,10 @@ export function StudioPremiere({ output, sourceUrl, projectId }: { output: Studi
           </aside>
         </div>
 
+        {projectId && showBuildLog && <details className="premiere-build-log" onToggle={(event) => setLogOpen(event.currentTarget.open)}>
+          <summary>Build log</summary>
+          {logOpen && <BuildTerminal id={projectId} />}
+        </details>}
         <div className="premiere-script">
           <section className="studio-panel p-5" aria-labelledby="script-title">
             <div className="premiere-section-heading">

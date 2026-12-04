@@ -178,8 +178,6 @@ class SceneRevisions:
         draft = SceneDraft(id=uuid4().hex, note_id=note.id, shot=index, base_revision=revision,
                            base_motion=edits.motion_revision)
         provider = AntigravityProvider(settings)
-        if len(job.ai_models) == 3:
-            provider.models = job.ai_models
         write_json(root / "status.json", draft)
         self.tasks[directory] = asyncio.create_task(self._generate(directory, draft, board, html, start, end,
                                                                   note.text, provider))
@@ -426,8 +424,6 @@ async def draft_shot_take_with_antigravity(job, settings, shot_id: str, note: st
         "adjacent_scenes": [item.visual_prompt for item in plan.shots[max(0, shot_index - 1):shot_index + 2] if item.shot_id != shot.shot_id],
     }
     provider = AntigravityProvider(settings)
-    if len(job.ai_models) == 3:
-        provider.models = job.ai_models
     prompt = skilled_prompt(
         "motion_revision",
         "Return a JSON object with either treatment (opening/ending keyframed pan/zoom/focus/easing) "

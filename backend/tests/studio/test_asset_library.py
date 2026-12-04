@@ -23,7 +23,7 @@ from app.studio.asset_library import (
 )
 from app.studio.html_reel import ReelEdits, frame_document, load_motion, standalone_motion_document, write_json
 from app.studio.jobs import StudioJob
-from app.studio.kimi_only import compose_film_html
+from app.studio.directed_reel import compose_film_html
 from app.studio.providers import fallback_visuals
 from app.studio.schemas import SourceCitation, Storyboard, StoryScene, StudioAsset, StudioAudio, StudioOutput
 from app.studio.shot_plan import (

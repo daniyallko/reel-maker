@@ -59,6 +59,9 @@ REQUIRED_CRITERIA = frozenset({
 def director_review_times(storyboard: Storyboard, include_cuts: bool = False) -> list[float]:
     midpoints = sorted({round((scene.start + scene.end) / 2, 3) for scene in storyboard.scenes})
     extras = sorted({0.6, 1.0, round(storyboard.duration - 0.5, 3)} - set(midpoints))
+    if getattr(storyboard, "timing_version", 1) == 2:
+        extras.extend([0.0, 0.3])
+        extras.extend(scene.start + event.frame / 30 for scene in storyboard.scenes for event in scene.events)
     if include_cuts:
         for scene in storyboard.scenes[1:]:
             first_frame = ceil(scene.start * 30 - 1e-7)
@@ -178,85 +181,3 @@ async def capture_keyframes(html: str, project_dir: Path, times: list[float], va
             await browser.close()
             server.close()
     return await asyncio.to_thread(build_contact_sheet, frames, audit_dir / "contact-sheet.png")
-
-
-class VisionDirector:
-    def __init__(self, client, router=None):
-        self.client = client
-        self.router = router
-
-    async def audit(self, contact_sheet: Path, html: str) -> VisionAudit:
-        if self.router is not None:
-            return await self.router.audit(contact_sheet, html)
-        from google.genai import types
-        from app.studio.providers import CORE_MODEL
-        prompt = """
-Score typography/contrast, safe-zone compliance, editorial craft, visual momentum,
-narrative alignment, and asset relevance from 1-10. Return passed only if every score
-is at least 8, plus scores and issues.
-Keep text razor-sharp, left/grid-aligned, inside y:160-1580,
-with no overlap or broken images. Check for distinct layouts and no static slideshow.
-Check that scenes form a coherent narrative and every visible asset supports its scene.
-Penalize irrelevant screenshots, abstract placeholder subjects, generic website copy, and repeated compositions.
-Do not return patched HTML; a separate repair agent handles code changes.
-"""
-        config = types.GenerateContentConfig(
-            thinking_config=types.ThinkingConfig(thinking_level=types.ThinkingLevel.HIGH),
-            response_mime_type="application/json",
-            response_schema=VisionAudit,
-        )
-        for model in (CORE_MODEL, "gemini-3.5-flash-lite"):
-            try:
-                response = await asyncio.wait_for(asyncio.to_thread(
-                    self.client.models.generate_content,
-                    model=model,
-                    contents=[prompt, types.Part.from_bytes(data=contact_sheet.read_bytes(), mime_type="image/png")],
-                    config=config,
-                ), timeout=120)
-                break
-            except Exception:
-                continue
-        else:
-            raise RuntimeError("Vision providers are unavailable")
-        audit = response.parsed if getattr(response, "parsed", None) else VisionAudit.model_validate_json(response.text)
-        if not isinstance(audit, VisionAudit):
-            audit = VisionAudit.model_validate(audit)
-        if not audit.passed and audit.patched_html:
-            try:
-                audit.patched_html = sanitize_motion_html(audit.patched_html)
-            except (ValueError, TypeError):
-                audit.patched_html = None
-        return audit
-
-    async def repair(self, contact_sheet: Path, html: str, audit: VisionAudit, project_dir: Path) -> str:
-        from google.genai import types
-        from app.studio.motion import validate_motion_clock
-        from app.studio.providers import CORE_MODEL
-
-        prompt = f"""
-Repair this deterministic 1080x1920 motion document using these visual audit issues:
-{audit.issues}
-Return only complete HTML. Keep every animation driven by window.seekTo(t), use no
-network calls, timers, external assets, or CSS wall-clock transitions. Preserve real
-local image URLs, safe zones y:160-1580, and distinct beat-phase compositions.
-Original HTML:
-{html}
-"""
-        response = await asyncio.to_thread(
-            self.client.models.generate_content,
-            model=CORE_MODEL,
-            contents=[prompt, types.Part.from_bytes(data=contact_sheet.read_bytes(), mime_type="image/png")],
-        )
-        cleaned = sanitize_motion_html(response.text.removeprefix("```html").removesuffix("```").strip())
-        await validate_motion_clock(cleaned, project_dir)
-        return cleaned
-
-    async def safe_audit(self, contact_sheet: Path, html: str) -> VisionAudit:
-        try:
-            return await self.audit(contact_sheet, html)
-        except Exception:
-            return VisionAudit(
-                passed=False,
-                issues=["AI visual review is unavailable."],
-                patched_html=None,
-            )

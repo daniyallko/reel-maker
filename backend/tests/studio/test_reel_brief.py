@@ -6,7 +6,7 @@ import pytest
 
 from app.config import Settings
 from app.studio.antigravity import AntigravityProvider
-from app.studio.direction import DirectedPlan, EnhancedBrief, ResearchIntent
+from app.studio.direction import DirectedOutline, EnhancedBrief, ResearchIntent
 from app.studio.jobs import StudioJobManager
 from app.studio.research import ResearchLookup
 from app.studio.schemas import SourceCitation
@@ -56,19 +56,19 @@ async def test_document_enhances_brief_but_does_not_enter_search_planning(tmp_pa
             assert PUBLIC_BRIEF in prompt and DOCUMENT_FACT not in prompt and ENHANCED not in prompt
             assert "## reel-research" in prompt
             return json.dumps({"queries": ["tree ring formation forestry"]})
-        assert stage == "plan" and schema is DirectedPlan
+        assert stage == "plan" and schema is DirectedOutline
         assert ENHANCED in prompt and DOCUMENT_FACT in prompt
         assert "## reel-story" in prompt and "## reel-motion" in prompt and "## reel-voice-score" in prompt
         assert "Forest source" in prompt and "Trees add wood as they grow." in prompt
         raise RuntimeError("Stopped at the planning boundary for the test.")
 
-    async def retrieve(_url, queries):
+    async def retrieve(_url, queries, **_):
         assert queries == ["tree ring formation forestry"]
         return ResearchLookup("retrieved", [SourceCitation(url="https://example.org/tree-rings", title="Forest source",
                                                            claim="Trees add wood as they grow.")])
 
     monkeypatch.setattr(AntigravityProvider, "generate", generate)
-    monkeypatch.setattr("app.studio.kimi_only.lookup_research", retrieve)
+    monkeypatch.setattr("app.studio.directed_reel.lookup_research", retrieve)
     manager = StudioJobManager(settings)
     snapshot = await manager.create_input(
         PUBLIC_BRIEF, "deep_dive", "Fenrir", [("notes.docx", DOCX_MIME, docx_bytes())],

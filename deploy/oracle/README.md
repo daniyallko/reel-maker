@@ -4,17 +4,11 @@ The Oracle VM runs FastAPI and the authenticated Antigravity CLI. Cloudflare Pag
 
 ## Prepare Oracle
 
-Use Ubuntu 24.04. Install Python 3.12, Git, curl, and FFmpeg. Create a `reelmaker` service user with home `/var/lib/reel-maker` and a writable data directory at `/var/lib/reel-maker/data`. Check out the repository at `/opt/reel-maker`. From `/opt/reel-maker/backend`, create the environment at `.venv` and install the backend with `pip install '.[kimi-local-voice]'`. Install Playwright Chromium and OS dependencies and download Piper's `en_US-lessac-high` voice to `/var/lib/reel-maker/data/localvoices`. Install Chromium's browser files as the service account so Uvicorn can find them. [Project runtime setup](../../README.md)
+Use Ubuntu 24.04. Install Python 3.12, Git, curl, and FFmpeg. Create a `reelmaker` service user with home `/var/lib/reel-maker` and a writable data directory at `/var/lib/reel-maker/data`. Check out the repository at `/opt/reel-maker`. From `/opt/reel-maker/backend`, create the environment at `.venv` and install the backend with `pip install .`. Install Playwright Chromium and OS dependencies and download Piper's `en_US-lessac-high` voice to `/var/lib/reel-maker/data/localvoices`. Install Chromium's browser files as the service account so Uvicorn can find them. [Project runtime setup](../../README.md)
 
 Follow Google's Linux CLI installation instructions as `reelmaker`. Verify `/var/lib/reel-maker/.local/bin/agy --version` and `agy models` under that account. If using a private Google AI Pro plan, sign in from an SSH terminal as the same service user with Google's remote OAuth flow and verify usage from that account. Use the remote account's own cached credentials. [Official CLI installation](https://antigravity.google/docs/getting-started?tab=cli) · [Official CLI authentication](https://antigravity.google/docs/install?tab=cli)
 
-Copy `backend.env.example` to `/etc/reel-maker/backend.env` with restrictive permissions. Set a random `REEL_ORIGIN_SECRET` for the Pages-to-FastAPI connection. Choose the CLI authentication profile.
-
-| Profile | Oracle configuration |
-| --- | --- |
-| Private Google account | Set `ANTIGRAVITY_AUTH=personal` and authenticate the service user's CLI. |
-| Gemini API key | Set `ANTIGRAVITY_AUTH=gemini_api` and put `GEMINI_API_KEY` in the private environment file. It uses the Gemini Developer API's quota. |
-| Google Cloud ADC | Set `ANTIGRAVITY_AUTH=cloud_adc`, configure ADC for the service user, and set `GOOGLE_CLOUD_QUOTA_PROJECT` or `GOOGLE_CLOUD_LOCATION` if required. The adapter enables the CLI's documented `AGY_ADC_AUTH` mode. |
+Copy `backend.env.example` to `/etc/reel-maker/backend.env` with restrictive permissions. Set a random `REEL_ORIGIN_SECRET` for the Pages-to-FastAPI connection. Sign in to Antigravity as the service account and verify its `agy models` output includes `gemini-4-hydrogen-xhigh`. Ship the backend package and Pages build from their respective project directories. The provider archive is a repository reference.
 
 Install `reel-maker.service` and `reel-maker-export.service` under `/etc/systemd/system/`. With `STUDIO_EXPORT_WORKER=external`, the API records each export for the dedicated worker, which runs Chromium and FFmpeg without external network access. Give both services the same data directory. If you customize `CUTLINE_DATA_DIR`, update the worker unit's environment as well.
 
@@ -24,7 +18,7 @@ sudo systemctl enable --now reel-maker reel-maker-export
 curl --fail http://127.0.0.1:8000/api/health
 ```
 
-Check that the response reports `antigravity` and that the service can generate a strict reel with an image. Model, auth, and image capabilities depend on the Oracle account. Repeat the check after reboot. Keep Uvicorn on loopback with one worker. Studio checkpoints, generation leases, and queued export requests survive restart. Confirm a pending download completes after restarting the export worker.
+Check that the response reports `antigravity`, then generate a strict reel and confirm that the Build log reports `gemini-4-hydrogen-xhigh` for planning and frame review. Repeat after reboot. Keep Uvicorn on loopback with one worker. Studio checkpoints, generation leases, and queued export requests survive restart. Keep the API and export worker pointed at the same SQLite state directory. Confirm that the Pages proxy streams Build log events before completion, reconnects after refresh, and that a pending download completes after restarting the export worker.
 
 ## Connect Pages and Oracle
 

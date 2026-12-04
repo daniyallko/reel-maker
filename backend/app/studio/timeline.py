@@ -1,10 +1,57 @@
 import math
 import subprocess
+from dataclasses import dataclass
 from pathlib import Path
 
 from app.studio.schemas import Storyboard, StudioAudio
+from app.studio.timebase import DIRECTED_TARGET_FRAMES, FPS
 
 MIN_SCENE_DURATION = 1.8
+
+
+@dataclass(frozen=True)
+class ShotWindow:
+    minimum: int
+    preferred: int
+    maximum: int
+    proof_hold: int = 0
+
+
+def allocate_directed_frames(windows: list[ShotWindow], measured: list[float]) -> list[int]:
+    lower = [max(shot.minimum, math.ceil(seconds * FPS - 1e-7) + shot.proof_hold)
+             for shot, seconds in zip(windows, measured, strict=True)]
+    upper = [shot.maximum for shot in windows]
+    if any(a > b for a, b in zip(lower, upper)) or sum(lower) > DIRECTED_TARGET_FRAMES:
+        raise ValueError("The measured narration and required shot holds exceed the 60-second budget.")
+    if sum(upper) < DIRECTED_TARGET_FRAMES:
+        raise ValueError("The storyboard needs another supported beat to fill 60 seconds.")
+    durations = list(lower)
+    remaining = DIRECTED_TARGET_FRAMES - sum(lower)
+    preferred = [min(shot.maximum, max(duration, shot.preferred))
+                 for shot, duration in zip(windows, lower, strict=True)]
+    for targets in (preferred, upper):
+        room = [cap - count for cap, count in zip(targets, durations, strict=True)]
+        capacity = sum(room)
+        count = min(remaining, capacity)
+        if count <= 0:
+            continue
+        increments = [count * space // capacity for space in room]
+        leftover = count - sum(increments)
+        order = sorted(range(len(room)), key=lambda i: (-(count * room[i] % capacity), -windows[i].proof_hold, i))
+        for index in order[:leftover]:
+            increments[index] += 1
+        durations = [length + extra for length, extra in zip(durations, increments, strict=True)]
+        remaining -= count
+    return durations
+
+
+def assign_directed_frames(storyboard: Storyboard, durations: list[int]) -> Storyboard:
+    cursor = 0
+    scenes = []
+    for scene, length in zip(storyboard.scenes, durations, strict=True):
+        scenes.append(scene.model_copy(update={"start": cursor / FPS, "end": (cursor + length) / FPS}))
+        cursor += length
+    return storyboard.model_copy(update={"scenes": scenes})
 
 
 def retime_storyboard(storyboard: Storyboard, measured: list[float]) -> Storyboard:
@@ -38,9 +85,10 @@ def retime_storyboard(storyboard: Storyboard, measured: list[float]) -> Storyboa
 
 
 def align_audio_timeline(
-    storyboard: Storyboard, audio: StudioAudio, project_dir: Path
+    storyboard: Storyboard, audio: StudioAudio, project_dir: Path, *, windows: list[ShotWindow] | None = None,
 ) -> tuple[Storyboard, StudioAudio]:
-    retimed = retime_storyboard(storyboard, audio.durations)
+    retimed = (assign_directed_frames(storyboard, allocate_directed_frames(windows, audio.durations))
+               if windows is not None else retime_storyboard(storyboard, audio.durations))
     if len(audio.segment_paths) != len(retimed.scenes):
         raise ValueError("Expected one narration segment per scene")
 

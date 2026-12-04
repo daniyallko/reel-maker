@@ -1,6 +1,6 @@
 import pytest
 
-from app.studio.vision import CriterionScore, VisionDirector, VisionAudit
+from app.studio.vision import CriterionScore, VisionAudit
 
 CRITERIA = (
     "typography/contrast",
@@ -12,20 +12,8 @@ CRITERIA = (
 )
 
 
-class FailingClient:
-    class models:
-        @staticmethod
-        def generate_content(**_):
-            raise RuntimeError("Vision provider unavailable")
 
 
-async def test_vision_failure_retains_deterministic_motion():
-    from pathlib import Path
-    director = VisionDirector(FailingClient())
-    result = await director.safe_audit(Path("unused.png"), "<script>window.seekTo=t=>t</script>")
-    assert result.passed is False
-    assert result.scores == []
-    assert result.issues
 
 
 def test_render_gate_rejects_low_or_missing_scores():
@@ -104,26 +92,3 @@ def test_failed_audit_falls_back_to_unreviewed_draft_only_after_final_attempt():
     assert should_use_unaudited_fallback("draft", 1) is True
     assert should_use_unaudited_fallback("draft", 0) is False
     assert should_use_unaudited_fallback("strict", 1) is False
-
-
-class RepairClient:
-    def __init__(self, text):
-        self.text = text
-        self.models = self
-
-    def generate_content(self, **_):
-        return type("Response", (), {"text": self.text})()
-
-
-@pytest.mark.asyncio
-async def test_repair_html_requires_sanitization_and_valid_clock(tmp_path):
-    from app.studio.vision import VisionDirector
-
-    (tmp_path / "contact.png").write_bytes(b"png")
-    invalid = VisionDirector(RepairClient("<html><script>fetch('https://evil.example'); window.seekTo=t=>t;</script></html>"))
-    with pytest.raises(ValueError):
-        await invalid.repair(tmp_path / "contact.png", "html", scored_audit(7), tmp_path)
-
-    valid = VisionDirector(RepairClient("<html><body><script>window.seekTo = t => document.body.dataset.time = t;</script></body></html>"))
-    repaired = await valid.repair(tmp_path / "contact.png", "html", scored_audit(7), tmp_path)
-    assert "window.seekTo" in repaired

@@ -22,7 +22,7 @@ from app.studio.html_reel import (
     write_json,
 )
 from app.studio.jobs import StudioJob
-from app.studio.kimi_only import compose_film_html
+from app.studio.directed_reel import compose_film_html
 from app.studio.motion import sanitize_motion_html
 from app.studio.providers import fallback_visuals, mock_storyboard
 from app.studio.schemas import SourceCitation, Storyboard, StoryScene, StudioAsset, StudioAudio, StudioOutput

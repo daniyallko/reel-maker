@@ -28,7 +28,7 @@ export function ProjectView({ id }: { id: string }) {
           transition={{ duration: reduceMotion ? 0 : 0.32 }}
         >
           {snapshot?.output && snapshot.status === "complete" ? (
-            <StudioPremiere output={snapshot.output} sourceUrl={snapshot.source_url} projectId={id} />
+            <StudioPremiere output={snapshot.output} sourceUrl={snapshot.source_url} projectId={id} showBuildLog={snapshot.can_view_terminal !== false} />
           ) : (
             <StudioScreening project={snapshot} error={error} connection={connection} onRetry={retry} />
           )}

@@ -90,6 +90,8 @@ export const restoreShotTake = (id: string, shotId: string, revision: number) =>
   reelRequest<ReelEditorData>(id, `shots/${encodeURIComponent(shotId)}/restore?revision=${revision}`, "POST");
 export const setShotLock = (id: string, shotId: string, revision: number, locked: boolean) =>
   reelRequest<ReelEditorData>(id, `shots/${encodeURIComponent(shotId)}/lock?revision=${revision}`, "POST", { locked });
+export const updateShotEvent = (id: string, shotId: string, eventId: string, revision: number, frame: number) =>
+  reelRequest<ReelEditorData>(id, `shots/${encodeURIComponent(shotId)}/events/${encodeURIComponent(eventId)}?revision=${revision}`, "PATCH", { frame });
 export const draftShotTake = (id: string, shotId: string, revision: number, note: string) =>
   reelRequest<ReelEditorData>(id, `shots/${encodeURIComponent(shotId)}/draft?revision=${revision}`, "POST", { note });
 export const shotPreviewUrl = (id: string, shotId: string, takeId: string, side: "opening" | "ending") =>

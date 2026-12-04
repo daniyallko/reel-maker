@@ -1,7 +1,9 @@
 import asyncio
+import json
 import re
 import subprocess
 from typing import Literal
+from uuid import uuid4
 
 from fastapi import APIRouter, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
@@ -48,6 +50,7 @@ from app.studio.renderer import SFX_FILES
 from app.studio.scene_revisions import SceneDraft, SceneRevisions, draft_shot_take_with_antigravity
 from app.studio.shot_plan import (
     ShotDraftInput,
+    ShotEventInput,
     ShotExtendInput,
     ShotLockInput,
     ShotPlan,
@@ -58,9 +61,12 @@ from app.studio.shot_plan import (
     extend_shot_take,
     load_shot_plan,
     restore_shot_take,
+    set_shot_event_frame,
     set_shot_lock,
 )
 from app.studio.urls import sample_site_url
+from app.studio.terminal import TerminalJournal, terminal_context
+from app.studio.timebase import DIRECTED_TARGET_FRAMES
 from app.studio.voice_auditions import (
     VoiceAuditionInput,
     VoiceAuditionManifest,
@@ -124,6 +130,8 @@ class EditorSnapshot(ReelEdits):
     source_clips: list[ReelClip]
     tracks: list[TimelineTrackItem] = []
     total_frames: int
+    fps: int = FPS
+    max_total_frames: int = DIRECTED_TARGET_FRAMES
     captions: list[TimelineCaption]
     claim_verification: Literal["verified", "pending", "legacy_review"]
     audio_url: str
@@ -156,9 +164,7 @@ class ExportStatus(BaseModel):
 
 @router.get("/capabilities", response_model=StudioCapabilities)
 def capabilities():
-    provider = manager.settings.effective_studio_provider
-    return StudioCapabilities(provider=provider, public_search=provider in {"antigravity", "gemini"},
-                              attachments=provider != "kimi")
+    return StudioCapabilities(provider="antigravity", public_search=True, attachments=True)
 
 
 @router.get("/projects", response_model=list[StudioProjectSummary])
@@ -398,8 +404,10 @@ async def get_scene_draft(project_id: str):
 
 @router.post("/projects/{project_id}/scene-draft", status_code=202, response_model=SceneDraft)
 async def start_scene_draft(project_id: str, note_id: str, revision: int):
+    job = editable_project(project_id)
     try:
-        return scene_revisions.start(editable_project(project_id), manager.settings, note_id, revision)
+        with terminal_context(job.directory.parent, project_id, f"edit-{uuid4().hex}"):
+            return scene_revisions.start(job, manager.settings, note_id, revision)
     except LookupError as exception:
         raise error(404, str(exception)) from exception
     except ValueError as exception:
@@ -442,6 +450,18 @@ async def restore_scene(project_id: str, revision: int):
 @router.get("/projects/{project_id}/shots", response_model=ShotPlan)
 def get_shots(project_id: str):
     return load_shot_plan(editable_project(project_id).directory)
+
+
+@router.patch("/projects/{project_id}/shots/{shot_id}/events/{event_id}", response_model=EditorSnapshot)
+def update_shot_event(project_id: str, shot_id: str, event_id: str, body: ShotEventInput, revision: int):
+    directory = editable_project(project_id).directory
+    try:
+        plan, edits = set_shot_event_frame(directory, shot_id, event_id, body.frame, revision)
+    except LookupError as exception:
+        raise error(404, str(exception)) from exception
+    except (ValueError, PermissionError) as exception:
+        raise error(409, str(exception)) from exception
+    return editor_payload(directory, plan, edits)
 
 
 @router.post("/projects/{project_id}/shots/{shot_id}/takes", response_model=EditorSnapshot)
@@ -507,9 +527,10 @@ def lock_shot(project_id: str, shot_id: str, body: ShotLockInput, revision: int)
 async def draft_shot_take(project_id: str, shot_id: str, body: ShotDraftInput, revision: int):
     job = editable_project(project_id)
     try:
-        plan, _take, edits = await draft_shot_take_with_antigravity(
-            job, manager.settings, shot_id, body.note, revision=revision,
-        )
+        with terminal_context(job.directory.parent, project_id, f"edit-{uuid4().hex}"):
+            plan, _take, edits = await draft_shot_take_with_antigravity(
+                job, manager.settings, shot_id, body.note, revision=revision,
+            )
     except LookupError as exception:
         raise error(404, str(exception)) from exception
     except (ValueError, PermissionError) as exception:
@@ -601,7 +622,8 @@ def get_project_continuity(project_id: str):
 async def review_project_continuity(project_id: str):
     job = editable_project(project_id)
     try:
-        return await review_continuity_with_antigravity(job, manager.settings)
+        with terminal_context(job.directory.parent, project_id, f"edit-{uuid4().hex}"):
+            return await review_continuity_with_antigravity(job, manager.settings)
     except ValueError as exception:
         raise error(422, str(exception)) from exception
 
@@ -752,11 +774,16 @@ async def create_sample(request: Request):
 
 
 @router.get("/projects/{project_id}", response_model=StudioProjectSnapshot)
-def project(project_id: str):
+async def project(project_id: str, request: Request):
     try:
-        return manager.get(project_id).snapshot()
+        snapshot = await asyncio.to_thread(lambda: manager.get(project_id).snapshot())
     except LookupError as exception:
         raise error(404, str(exception)) from exception
+    if not await can_stream(request, project_id, "studio", "edit"):
+        snapshot.can_view_terminal = False
+        snapshot.can_cancel = False
+        snapshot.can_resume = False
+    return snapshot
 
 
 @router.post("/projects/{project_id}/resume", status_code=202, response_model=StudioProjectSnapshot)
@@ -804,6 +831,44 @@ async def project_events(project_id: str, request: Request):
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
+
+
+@router.get("/projects/{project_id}/terminal")
+async def project_terminal(project_id: str, request: Request):
+    if not await can_stream(request, project_id, "studio", "edit"):
+        raise error(404, "Project log not found.")
+    try:
+        manager.get(project_id)
+    except LookupError as exception:
+        raise error(404, "Project log not found.") from exception
+    journal = TerminalJournal(manager.settings.data_dir)
+    try:
+        cursor = max(0, int(request.headers.get("last-event-id") or request.query_params.get("after", "0")))
+    except ValueError:
+        cursor = 0
+
+    async def stream(after):
+        yield ": terminal connected\n\n"
+        if after and await asyncio.to_thread(journal.history_expired, project_id, after):
+            yield "event: gap\ndata: {}\n\n"
+        idle = 0
+        while not await request.is_disconnected():
+            if not await can_stream(request, project_id, "studio", "edit"):
+                return
+            entries = await asyncio.to_thread(journal.read, project_id, after)
+            if entries:
+                idle = 0
+                for entry in entries:
+                    after = entry["sequence"]
+                    yield f"id: {after}\ndata: {json.dumps(entry, ensure_ascii=False)}\n\n"
+            else:
+                idle += 1
+                if idle % 15 == 0:
+                    yield ": terminal heartbeat\n\n"
+                await asyncio.sleep(1)
+
+    return StreamingResponse(stream(cursor), media_type="text/event-stream",
+                             headers={"Cache-Control": "private, no-cache, no-transform", "X-Accel-Buffering": "no"})
 
 
 @router.put("/projects/{project_id}/grants")

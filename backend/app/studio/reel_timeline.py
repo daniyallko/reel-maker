@@ -15,7 +15,7 @@ from pydantic import BaseModel, Field
 from app.studio.audio import MUSIC_BY_STYLE, MUSIC_DIR
 from app.studio.renderer import SFX_FILES
 
-FPS = 30
+from app.studio.timebase import DIRECTED_TARGET_FRAMES, FPS
 RATE = 24000
 SAMPLES_PER_FRAME = RATE // FPS
 
@@ -29,10 +29,11 @@ class ReelClip(BaseModel):
     start: int = Field(ge=0)
     end: int = Field(gt=0)
     track: TrackLane = "footage"
-    slip_frames: int = Field(default=0, ge=-1200, le=1200)
+    slip_frames: int = Field(default=0, ge=-DIRECTED_TARGET_FRAMES, le=DIRECTED_TARGET_FRAMES)
     speed: float = Field(default=1.0, ge=0.5, le=2.0)
     speed_curve: Literal["constant", "ease_in_out", "ramp_in", "ramp_out"] = "constant"
     transition: Literal["inherit", "cut", "wipe", "whip", "dissolve"] = "inherit"
+    transition_frames: int | None = Field(default=None, ge=0, le=12)
     independent_narration: bool = True
 
 
@@ -70,7 +71,8 @@ def source_clips(board):
         return board.to_source_clips()
     return [
         ReelClip(id=scene.id, scene_id=scene.id, start=math.ceil(scene.start * FPS - 1e-7),
-                 end=math.ceil(scene.end * FPS - 1e-7) if index < len(board.scenes) - 1 else round(board.duration * FPS))
+                 end=math.ceil(scene.end * FPS - 1e-7) if index < len(board.scenes) - 1 else round(board.duration * FPS),
+                 transition_frames=scene.transition_frames)
         for index, scene in enumerate(board.scenes)
     ]
 
@@ -91,6 +93,7 @@ def picture_frames(start: int, end: int, duration: int, curve: str) -> list[int]
 
 def resolve_clips(board, design):
     source = {clip.scene_id: clip for clip in source_clips(board)}
+    scenes = {scene.id: scene for scene in board.scenes}
     destination = 0
     seen = set()
     result = []
@@ -104,19 +107,35 @@ def resolve_clips(board, design):
         effective_slip = shifted_start - clip.start
         timeline_duration = max(1, round(span / clip.speed))
         payload = clip.model_dump()
+        scene = scenes[clip.scene_id]
+        transition = scene.transition if clip.transition == "inherit" else clip.transition
+        transition_frames = clip.transition_frames if clip.transition_frames is not None else original.transition_frames
+        if clip.transition != "inherit" and transition != scene.transition and clip.transition_frames is None:
+            transition_frames = 5
+        frames = picture_frames(shifted_start, shifted_end, timeline_duration, clip.speed_curve)
+        cues = []
+        for item in scene.events:
+            target = original.start + item.frame
+            if shifted_start <= target < shifted_end:
+                local = next((i for i, mapped in enumerate(frames) if mapped >= target), None)
+                if local is not None:
+                    cues.append({**item.model_dump(), "frame": local})
         payload.update({
             "start": shifted_start,
             "end": shifted_end,
             "slip_frames": effective_slip,
             "offset": destination,
             "duration": timeline_duration,
-            "picture_frames": picture_frames(shifted_start, shifted_end, timeline_duration, clip.speed_curve),
+            "picture_frames": frames,
+            "events": cues,
+            "transition": transition,
+            "transition_frames": 0 if transition == "cut" else min(timeline_duration, 8 if transition_frames is None else transition_frames),
         })
         result.append(payload)
         destination += timeline_duration
         seen.add(clip.id)
-    if not FPS <= destination <= 40 * FPS:
-        raise ValueError("Keep the edited reel between 1 and 40 seconds.")
+    if not FPS <= destination <= DIRECTED_TARGET_FRAMES:
+        raise ValueError("Keep the edited reel between 1 and 60 seconds.")
     if any(index < 0 or len(value) > 120 or "\n" in value or "\r" in value
            for index, value in design.caption_text.items()):
         raise ValueError("Each caption must be a single line of up to 120 characters.")
@@ -197,6 +216,15 @@ def resolve_tracks(board, design, clips, total: int) -> list[dict]:
                 "transition": "none",
                 "locked": False,
             })
+        for event in clip.get("events", []):
+            if event["effect"] != "none":
+                effect_start = start_frame + event["frame"]
+                derived.append({
+                    "id": f"event-{clip['id']}-{event['id']}", "lane": "effects", "label": event["effect"],
+                    "start_frame": effect_start, "end_frame": min(total, effect_start + 18),
+                    "asset_id": event["effect"], "speed": 1.0, "gain": 1.0,
+                    "transition": "none", "locked": True,
+                })
     if design.music != "none" and design.music_gain > 0:
         derived.append({
             "id": "lane-music-bed",
@@ -473,6 +501,18 @@ def mixed_audio(directory, board, design, clips, total, revision, *, music_only=
             previous = duck[index - 1] if index else 1
             duck[index] = previous + (target - previous) * (0.75 if target < previous else 0.12)
         envelope = np.interp(np.arange(len(voice)), np.arange(total) * SAMPLES_PER_FRAME, duck)
+        for clip in clips:
+            changes = sorted((event["frame"], event["music_gain"]) for event in clip.get("events", [])
+                             if event.get("music_gain") is not None)
+            clip_end = clip["offset"] + clip["duration"]
+            for i, (frame, level) in enumerate(changes):
+                a = (clip["offset"] + frame) * SAMPLES_PER_FRAME
+                b = (clip["offset"] + changes[i + 1][0] if i + 1 < len(changes) else clip_end) * SAMPLES_PER_FRAME
+                ramp = min(2 * SAMPLES_PER_FRAME, (b - a) // 2)
+                if ramp:
+                    envelope[a:a + ramp] *= np.linspace(1, level, ramp)
+                    envelope[b - ramp:b] *= np.linspace(level, 1, ramp)
+                envelope[a + ramp:b - ramp] *= level
         fade_size = min(len(voice) // 2, design.fade_frames * SAMPLES_PER_FRAME)
         if fade_size:
             ramp = np.linspace(0, 1, fade_size)
@@ -482,11 +522,13 @@ def mixed_audio(directory, board, design, clips, total, revision, *, music_only=
     scenes = {scene.id: scene for scene in board.scenes}
     starts = {clip.scene_id: clip.start for clip in source_clips(board)}
     for clip in [] if music_only else clips:
-        effect = scenes[clip["scene_id"]].sfx
-        if effect != "none" and clip["start"] == starts[clip["scene_id"]]:
+        scene = scenes[clip["scene_id"]]
+        effects = [(scene.sfx, 0)] if scene.sfx != "none" and clip["start"] == starts[scene.id] else []
+        effects.extend((event["effect"], event["frame"]) for event in clip.get("events", []) if event["effect"] != "none")
+        for effect, offset in effects:
             name, volume = SFX_FILES[effect]
             sound = _read_audio(MUSIC_DIR / "sfx" / name)
-            start = clip["offset"] * SAMPLES_PER_FRAME
+            start = (clip["offset"] + offset) * SAMPLES_PER_FRAME
             size = min(len(sound), len(mix) - start)
             mix[start:start + size] += sound[:size] * volume
     for custom in [] if music_only else design.tracks:

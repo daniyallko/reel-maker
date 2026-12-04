@@ -15,7 +15,7 @@ import numpy as np
 from pydantic import BaseModel, Field
 
 from app.config import get_settings
-from app.studio.kimi_only import _select_piper_voice, load_piper_voice
+from app.studio.directed_reel import _select_piper_voice, load_piper_voice
 from app.studio.reel_accuracy import _quantities
 from app.studio.reel_timeline import RATE, _atomic_file
 from app.studio.renderer import caption_cues
@@ -31,7 +31,7 @@ class VoiceLineTake(BaseModel):
     created_at: float = Field(default_factory=time.time)
     status: Literal["approved", "draft"] = "draft"
     label: str = Field(default="", max_length=120)
-    text: str = Field(min_length=1, max_length=1000)
+    text: str = Field(max_length=1000)
     spoken_text: str = ""
     pronunciation: dict[str, str] = Field(default_factory=dict)
     pause_ms: int = Field(default=0, ge=0, le=1200)
@@ -240,7 +240,7 @@ def load_voice_auditions(directory: Path, *, persist: bool = False) -> VoiceAudi
             takes=[VoiceLineTake(
                 take_id=init_id,
                 status="approved",
-                label="Initial voice",
+                label="Initial voice" if shot.narration else "Intentional silence",
                 text=shot.narration,
                 spoken_text=shot.narration,
                 duration_seconds=dur,
@@ -407,6 +407,18 @@ def approve_voice_line_take(
     before = plan.model_copy(deep=True)
     rate, samples = _read_wav_pcm(take_wav)
     shot.narration = target.text
+    if shot.events:
+        words = target.text.split()
+        timings = target.word_timings
+        for item in shot.events:
+            if item.word_index is None:
+                continue
+            if len(words) == len(timings) and item.word_index < len(words):
+                seconds = timings[item.word_index][item.edge]
+                item.frame = max(0, min(shot.duration_frames - 1, round(seconds * plan.fps) + item.offset_frames))
+                item.estimated = False
+            else:
+                item.estimated = True
     if (shot.narration != before.shots[shot_idx].narration or target.spoken_text != target.text) and plan.claim_verification == "verified":
         plan.claim_verification = "pending"
     rebase_narration(directory, before, plan, edits, (shot_idx, _resample_mono(samples, rate, RATE), target.pause_ms))
@@ -422,11 +434,15 @@ def approve_voice_line_take(
         item.status = "approved" if item.take_id == take_id else "draft"
     line_state.approved_take_id = take_id
 
-    plan.plan_revision += 1
-    edits.revision += 1
-    save_shot_plan(directory, plan)
+    if shot.events:
+        from app.studio.shot_plan import _commit_plan_change
+        _commit_plan_change(directory, plan, edits, recompile=True)
+    else:
+        plan.plan_revision += 1
+        edits.revision += 1
+        save_shot_plan(directory, plan)
+        write_json(directory / "reel-edits.json", edits)
     save_voice_auditions(directory, manifest)
-    write_json(directory / "reel-edits.json", edits)
     return plan, manifest, edits
 
 

@@ -5,7 +5,6 @@ from typing import Any, TypedDict
 from langgraph.graph import END, START, StateGraph
 
 from app.events import EventBus
-from app.studio.audio import NarrationOverrun
 from app.studio.harvest import harvest
 from app.studio.motion import fallback_motion_html, generate_motion_html, select_brand_accent
 from app.studio.research import fallback_research_plan, fallback_research_report, research_queries
@@ -172,28 +171,8 @@ def build_studio_graph(provider, renderer: MotionRenderer, vision_director=None,
         events = state["events"]
         await events.emit("voice_studio", "running", "Synthesizing and measuring narration segments…", 50)
         board = state["storyboard"]
-        revised = set()
-        while True:
-            try:
-                audio = await provider.synthesize(board, state["project_dir"])
-                return {"audio": audio, "storyboard": board}
-            except NarrationOverrun as error:
-                kimi = getattr(provider, "kimi", None)
-                if not (kimi or getattr(provider, "director_model", None)) or error.index in revised:
-                    raise
-                revised.add(error.index)
-                scene = board.scenes[error.index]
-                limit = max(1, int(len(scene.narration.split()) / error.ratio * .93))
-                prompt = f"Rewrite this spoken line in at most {limit} words, preserving its meaning. Return only the line.\n{scene.narration}"
-                first = await kimi.generate_text(prompt) if kimi else None
-                if not first and not getattr(provider, "director_model", None):
-                    raise
-                line = (first[0] if first else await provider.direct(prompt)).strip()
-                if not line or len(line.split()) > limit:
-                    raise ValueError("Director could not fit the narration into the shot.")
-                scenes = list(board.scenes)
-                scenes[error.index] = scene.model_copy(update={"narration": line})
-                board = board.model_copy(update={"scenes": scenes})
+        audio = await provider.synthesize(board, state["project_dir"])
+        return {"audio": audio, "storyboard": board}
 
     async def timing(state: StudioState) -> dict[str, Any]:
         storyboard, audio = align_audio_timeline(state["storyboard"], state["audio"], state["project_dir"])

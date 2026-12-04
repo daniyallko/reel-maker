@@ -28,6 +28,8 @@ class SpatialObject(BaseModel):
     end_pose: SpatialPose | None = None
     start: float = Field(default=0, ge=0, le=0.9)
     end: float = Field(default=1, gt=0, le=1)
+    start_event: str = Field(default="", max_length=40)
+    end_event: str = Field(default="", max_length=40)
     easing: Literal["smooth", "linear", "ease_out", "ease_in"] = "smooth"
 
     @model_validator(mode="after")
@@ -64,6 +66,7 @@ class SpatialRecipe(BaseModel):
     opening: SpatialView = Field(default_factory=SpatialView)
     ending: SpatialView = Field(default_factory=SpatialView)
     signals: list[SpatialSignal] = Field(default_factory=list, max_length=2)
+    camera_frames: int | None = Field(default=None, ge=4, le=450)
 
     @model_validator(mode="after")
     def visible_motion(self):
@@ -79,7 +82,9 @@ SPATIAL_PROMPT = (
     "portrait picture area, x right, y down, z toward the viewer; width, height and depth are pixels. "
     "Cylinders are circular along Z and use width for diameter. Object poses set x, y, z, pitch, yaw, roll "
     "(degrees) and scale. Give moving parts a full end_pose and align their start/end fractions to the spoken action. "
-    "Use opening and ending camera views for purposeful orbit, dolly or focus shift. Keep geometry mostly within "
+    "Use opening and ending camera views for purposeful orbit, dolly or focus shift. Set camera_frames around 8–15 "
+    "for a quick reframe and use more frames when the camera reveals information along its path. Objects may use "
+    "start_event and end_event with a declared shot event ID for synchronized action. Keep geometry mostly within "
     "x ±400 and y ±430 after perspective. Favor one clear silhouette and related moving parts; avoid stacked "
     "abstract blocks unless they explain the actual idea. Optional signals are qualitative movement indicators "
     "with label, opening and ending levels between zero and one and a color. Use them only to answer the story's "
@@ -205,7 +210,8 @@ window.seekTo = (time) => {
   }
   if (!shot?.recipe) return out;
   const progress = unit((time - shot.start) / (shot.end - shot.start));
-  const v = ease(progress, 'smooth');
+  const cameraSpan = shot.recipe.camera_frames ? shot.recipe.camera_frames / ((shot.end - shot.start) * 30) : 1;
+  const v = ease(progress / cameraSpan, 'smooth');
   const { opening, ending, objects } = shot.recipe;
   const view = (k) => mix(opening[k], ending[k], v);
   const cam = shot.treatment;
@@ -216,7 +222,9 @@ window.seekTo = (time) => {
   const y = view('y') + key('pan_y') * 1920 + (.5 - key('focus_y')) * 1920 * (zoom - 1);
   world.style.transform = `translate3d(${x}px,${y}px,0) scale(${zoom}) rotateX(${view('pitch')}deg) rotateY(${view('yaw')}deg)`;
   for (const [i, item] of objects.entries()) {
-    const u = ease((progress - item.start) / (item.end - item.start), item.easing);
+    const start = shot.events[item.start_event] ?? item.start;
+    const end = shot.events[item.end_event] ?? item.end;
+    const u = ease((progress - start) / Math.max(.001, end - start), item.easing);
     const p = (k) => mix(item.pose[k], (item.end_pose || item.pose)[k], u);
     meshes[i].style.transform = `translate3d(${p('x')}px,${p('y')}px,${p('z')}px)
       rotateX(${p('pitch')}deg) rotateY(${p('yaw')}deg) rotateZ(${p('roll')}deg) scale(${p('scale')})`;

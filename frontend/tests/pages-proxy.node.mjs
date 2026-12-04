@@ -16,7 +16,7 @@ test("old project and player URLs redirect to static entry pages", async () => {
   assert.equal(onRequestGet({ request: new Request(url + "/project/play/?id=sample"), next: () => "static" }), "static");
 });
 
-test("Pages verifies Access and preserves range, media CSP, and upload semantics", async (context) => {
+test("Pages verifies Access and preserves media, uploads, and resumable event streams", async (context) => {
   const env = {
     BACKEND_ORIGIN: "https://oracle.example.com",
     CF_ACCESS_TEAM_DOMAIN: "https://team.cloudflareaccess.com",
@@ -39,12 +39,21 @@ test("Pages verifies Access and preserves range, media CSP, and upload semantics
     return partial + "." + Buffer.from(signature).toString("base64url");
   }
   const calls = [];
+  const encoder = new TextEncoder();
+  let terminalController;
   context.mock.method(globalThis, "fetch", async (target, init) => {
     const url = new URL(target);
     if (url.hostname === "team.cloudflareaccess.com") return Response.json({ keys: [jwk] });
     calls.push({ url, init });
     if (url.pathname.endsWith("/events")) {
       return new Response("data: ready\n\n", { headers: { "Content-Type": "text/event-stream" } });
+    }
+    if (url.pathname.endsWith("/terminal")) {
+      const body = new ReadableStream({ start(controller) {
+        terminalController = controller;
+        controller.enqueue(encoder.encode(": connected\n\n"));
+      } });
+      return new Response(body, { headers: { "Content-Type": "text/event-stream", "X-Accel-Buffering": "no" } });
     }
     return new Response("a", { status: 206, headers: {
       "Content-Range": "bytes 0-0/10", "Content-Security-Policy": "frame-ancestors 'self'",
@@ -85,4 +94,16 @@ test("Pages verifies Access and preserves range, media CSP, and upload semantics
   const forwarded = await new Response(upload.body, { headers: upload.headers }).formData();
   assert.equal(forwarded.get("source"), "A visual reference");
   assert.equal(forwarded.get("files").name, "reference.png");
+  const terminal = await proxyOracle({ request: new Request(address + "/api/studio/projects/job/terminal", { headers: {
+    "Cf-Access-Jwt-Assertion": valid, "Last-Event-ID": "14",
+  } }), env });
+  assert.equal(terminal.headers.get("Cache-Control"), "private, no-store, no-transform");
+  assert.equal(terminal.headers.get("X-Accel-Buffering"), "no");
+  assert.equal(calls[3].init.headers.get("Last-Event-ID"), "14");
+  const reader = terminal.body.getReader();
+  const decoder = new TextDecoder();
+  assert.equal(decoder.decode((await reader.read()).value), ": connected\n\n");
+  terminalController.enqueue(encoder.encode("id: 15\ndata: running\n\n"));
+  assert.equal(decoder.decode((await reader.read()).value), "id: 15\ndata: running\n\n");
+  terminalController.close();
 });

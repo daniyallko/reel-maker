@@ -88,6 +88,17 @@ class SceneMetric(BaseModel):
     display: str
 
 
+class ResolvedShotEvent(BaseModel):
+    id: str
+    frame: int = Field(ge=0)
+    estimated: bool = False
+    effect: Literal["whoosh", "pop", "bass_drop", "none"] = "none"
+    music_gain: float | None = Field(default=None, ge=0, le=1)
+    word_index: int | None = Field(default=None, ge=0, le=49)
+    edge: Literal["start", "end"] = "start"
+    offset_frames: int = Field(default=0, ge=-30, le=30)
+
+
 class StoryScene(BaseModel):
     tone: Literal["neutral", "curious", "measured", "building", "reflective"] = "neutral"
     delivery: str = ""
@@ -111,6 +122,10 @@ class StoryScene(BaseModel):
     camera: Literal["push_in", "pull_out", "pan_left", "pan_right", "static"] = "push_in"
     animation: Literal["clip_reveal", "stagger", "counter_roll", "path_draw", "parallax"] = "clip_reveal"
     transition: Literal["cut", "wipe", "whip", "dissolve"] = "cut"
+    transition_frames: int | None = Field(default=None, ge=0, le=12)
+    beat_id: str = ""
+    subject_id: str = ""
+    events: list[ResolvedShotEvent] = Field(default_factory=list, max_length=8)
     sfx: Literal["whoosh", "pop", "bass_drop", "none"] = "none"
     callouts: list[str] = Field(default_factory=list, max_length=4)
     metrics: list[SceneMetric] = Field(default_factory=list, max_length=3)
@@ -127,25 +142,30 @@ class StoryScene(BaseModel):
 class ScoreDirection(BaseModel):
     tempo: int = Field(ge=55, le=155)
     instrument: Literal["pluck", "mallet", "synth", "bass"]
-    energy: list[Annotated[float, Field(ge=0, le=1)]] = Field(default_factory=list, max_length=8)
+    energy: list[Annotated[float, Field(ge=0, le=1)]] = Field(default_factory=list, max_length=16)
 
 
 class Storyboard(BaseModel):
     directed_motion: bool = False
+    timing_version: Literal[1, 2] = 1
     score: ScoreDirection | None = None
     score_version: Literal[3, 4] = 3
     title: str
     style: str
     voice: str
-    duration: float = Field(ge=18, le=40)
+    duration: float = Field(ge=18, le=60)
     bpm: int = Field(default=128, gt=0)
-    scenes: list[StoryScene] = Field(min_length=4, max_length=8)
+    scenes: list[StoryScene] = Field(min_length=4, max_length=16)
     sources: list[SourceCitation]
     speech_style: str
     claim_verification: Literal["verified", "pending", "legacy_review"] = "legacy_review"
 
     @model_validator(mode="after")
     def valid_timeline(self):
+        if self.timing_version == 2 and (not self.directed_motion or self.duration != 60):
+            raise ValueError("New directed storyboards must fill exactly 60 seconds.")
+        if self.timing_version == 1 and (self.duration > 40 or len(self.scenes) > 8):
+            raise ValueError("Legacy storyboards support up to 40 seconds and eight scenes.")
         if self.duration < 30 and not self.directed_motion:
             raise ValueError("Standard reels must run for at least 30 seconds.")
         ids = [scene.id for scene in self.scenes]
@@ -155,8 +175,9 @@ class Storyboard(BaseModel):
         for scene in self.scenes:
             if abs(scene.start - cursor) > 0.05 or scene.end <= scene.start:
                 raise ValueError("Scenes must be contiguous and increasing")
-            if scene.end - scene.start < 1.8:
-                raise ValueError("Scenes must last at least 1.8 seconds")
+            minimum = 0.5 if self.timing_version == 2 else 1.8
+            if scene.end - scene.start < minimum - 1e-7:
+                raise ValueError(f"Scenes must last at least {minimum:g} seconds")
             if not scene.source_refs or any(ref < 0 or ref >= len(self.sources) for ref in scene.source_refs):
                 raise ValueError("Every scene needs valid source_refs")
             cursor = scene.end
@@ -201,6 +222,7 @@ class StudioOutput(BaseModel):
 
 class StudioProjectSnapshot(BaseModel):
     id: str
+    can_view_terminal: bool = True
     can_resume: bool = False
     can_cancel: bool = False
     status: ProjectStatus

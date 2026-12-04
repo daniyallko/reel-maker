@@ -1,0 +1,68 @@
+name: Reel Maker verification
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  offline:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      STUDIO_AI_PROVIDER: auto
+      CUTLINE_MOCK_MODE: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/constraints-linux-py312.txt
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22.21.1"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install media tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+      - name: Install and verify Python dependencies
+        run: |
+          python -m pip install -c backend/constraints-linux-py312.txt './backend[dev,kimi-local-voice]'
+          python -m pip check
+          python -m playwright install --with-deps chromium
+      - name: Run backend tests
+        working-directory: backend
+        run: python -m pytest -q
+      - name: Verify frontend and static Pages build
+        working-directory: frontend
+        run: |
+          npm ci
+          npm test
+          npm run typecheck
+          node --test tests/pages-proxy.node.mjs
+          CLOUDFLARE_PAGES=1 npm run build -- --webpack
+          npx playwright install chromium
+      - name: Run offline browser smoke
+        run: |
+          python -m uvicorn app.main:app --app-dir backend --host 127.0.0.1 --port 8000 > /tmp/reel-api.log 2>&1 &
+          api_pid=$!
+          (cd frontend && exec npm run dev -- --hostname 127.0.0.1 --webpack) > /tmp/reel-web.log 2>&1 &
+          web_pid=$!
+          trap 'kill "$api_pid" "$web_pid" 2>/dev/null || true' EXIT
+          for attempt in {1..60}; do
+            if curl -fsS http://127.0.0.1:8000/api/health > /dev/null &&
+               curl -fsS http://127.0.0.1:3000 > /dev/null; then break; fi
+            sleep 1
+          done
+          cd frontend
+          node tests/studio-e2e.mjs
+      - name: Save browser test artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: offline-browser-results
+          path: frontend/test-results
+          if-no-files-found: ignore

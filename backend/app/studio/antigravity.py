@@ -4,6 +4,8 @@ import base64
 import io
 import json
 import os
+import re
+import shlex
 import shutil
 import signal
 import tempfile
@@ -14,6 +16,8 @@ from pathlib import Path
 
 from PIL import Image
 from pydantic import BaseModel
+from app.config import ANTIGRAVITY_MODEL
+from app.studio.terminal import terminal_event
 
 MAX_MESSAGE = 8 * 1024 * 1024
 MAX_OUTPUT = 512 * 1024
@@ -133,13 +137,15 @@ def _image_blocks(pictures):
 
 
 class ACP:
-    def __init__(self, process, diagnostics):
+    def __init__(self, process, diagnostics, stage):
         self.process = process
         self.diagnostics = diagnostics
         self.reader = _messages(process)
         self.sequence = 0
         self.chunks = []
         self.size = 0
+        self.last_report = 0.0
+        self.stage = stage
         self.tool_attempt = False
 
     async def request(self, method, params):
@@ -166,6 +172,9 @@ class ACP:
                         if self.size > MAX_OUTPUT:
                             raise AntigravityError("protocol", "Antigravity exceeded the response size limit.")
                         self.chunks.append(text)
+                        if time.monotonic() - self.last_report >= 2:
+                            self.last_report = time.monotonic()
+                            await terminal_event(self.stage, "output", f"Receiving response ({self.size} characters).", stream="stdout")
             elif item.get("id") == self.sequence:
                 if "error" in item:
                     raise provider_error(json.dumps(item["error"]))
@@ -180,6 +189,7 @@ class ACP:
 
 class AntigravityProvider:
     label = "Antigravity CLI"
+    models = (ANTIGRAVITY_MODEL,) * 3
 
     def __init__(self, settings):
         self.settings = settings
@@ -187,27 +197,14 @@ class AntigravityProvider:
         self.last_usage = {}
         self.last_model = ""
         self.last_queue_seconds = 0.0
-        self.models = (settings.antigravity_text_model, settings.antigravity_director_model, settings.antigravity_vision_model)
 
     def _environment(self):
-        auth = self.settings.antigravity_auth
         keys = {
             "HOME", "USER", "LOGNAME", "PATH", "LANG", "LC_ALL", "TMPDIR", "DBUS_SESSION_BUS_ADDRESS",
             "XDG_RUNTIME_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME",
             "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "SSL_CERT_FILE", "SSL_CERT_DIR",
         }
-        env = {key: value for key, value in os.environ.items() if key in keys or key.startswith("LC_")}
-        if auth == "gemini_api":
-            # Pydantic also loads keys from a private .env or systemd EnvironmentFile.
-            if not self.settings.gemini_api_key:
-                raise AntigravityError("auth", "Set GEMINI_API_KEY for Antigravity Gemini API authentication.")
-            env["GEMINI_API_KEY"] = self.settings.gemini_api_key
-        elif auth == "cloud_adc":
-            env["AGY_ADC_AUTH"] = "true"
-            env.update({key: value for key, value in os.environ.items()
-                        if key.startswith(("GOOGLE_CLOUD_", "ANTIGRAVITY_GCP_"))
-                        or key in {"GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_GENAI_USE_VERTEXAI", "CLOUDSDK_CONFIG"}})
-        return env
+        return {key: value for key, value in os.environ.items() if key in keys or key.startswith("LC_")}
 
     def _executable(self):
         configured = self.settings.antigravity_cli_path
@@ -220,62 +217,106 @@ class AntigravityProvider:
 
     async def generate(self, prompt, pictures=(), *, stage="plan", schema=None):
         executable = self._executable()
-        text, director, vision = self.models
-        model = vision if pictures else (director or text) if stage == "plan" or stage.startswith("motion") else text
+        model = ANTIGRAVITY_MODEL
         env = self._environment()
         options = {"useG1Credits": False, "allowNonWorkspaceAccess": False, "permissions": TOOL_PERMISSIONS}
-        if self.settings.antigravity_auth == "gemini_api":
-            options["modelProvider"] = "gemini"
         settings_flag = ["--settings", json.dumps(options, separators=(",", ":"))]
         queued = time.monotonic()
         async with request_lane(asyncio.get_running_loop()):
             self.last_queue_seconds = time.monotonic() - queued
             self.last_model, self.last_usage = "", {}
+            started = time.monotonic()
             with tempfile.TemporaryDirectory(prefix="reel-agy-") as scratch:
                 try:
                     async with asyncio.timeout(self.settings.antigravity_timeout_seconds + 5):
                         if pictures:
-                            answer, actual = await self._vision(executable, settings_flag, scratch, env, prompt, pictures, model, schema)
+                            answer, actual = await self._acp(executable, settings_flag, scratch, env, prompt, pictures, model, schema, stage)
                         else:
-                            answer, actual = await self._headless(executable, settings_flag, scratch, env, prompt, model, schema)
+                            answer, actual = await self._headless(executable, settings_flag, scratch, env, prompt, model, schema, stage)
                 except TimeoutError as exc:
+                    await terminal_event(stage, "error", "Antigravity exceeded its deadline.", stream="stderr")
                     raise provider_error("deadline") from exc
+                except AntigravityError as exc:
+                    await terminal_event(stage, "error", str(exc), stream="stderr")
+                    raise
                 except ValueError as exc:
                     if str(exc).startswith("Separator is found"):
                         raise AntigravityError("protocol", "Antigravity exceeded the message size limit.") from exc
                     raise
-        self.last_model = actual or model or "Antigravity default"
+        if actual != model:
+            raise AntigravityError("model", "The Antigravity turn did not confirm Gemini 4 Hydrogen XHigh.")
+        self.last_model = actual
         if self.last_model not in self.used_models:
             self.used_models.append(self.last_model)
+        if stage in {"plan", "visual_review", "export_review", "research", "research_sources"} or stage.startswith("motion_recipe_batch_"):
+            parsed = json.loads(answer) if schema else {}
+            summary = {key: parsed[key] for key in ("title", "usable", "issues", "queries", "urls") if key in parsed}
+            if isinstance(parsed.get("shots"), list):
+                summary["shots"] = [{key: shot[key] for key in ("shot_id", "headline", "narration") if key in shot}
+                                    for shot in parsed["shots"] if isinstance(shot, dict)]
+            if summary:
+                await terminal_event(stage, "result", json.dumps(summary, ensure_ascii=False), stream="stdout")
+        await terminal_event(stage, "exit", f"Antigravity completed with {actual} in {time.monotonic() - started:.1f}s.")
         return answer
 
-    async def _headless(self, executable, flags, scratch, env, prompt, model, schema):
+    async def _headless(self, executable, flags, scratch, env, prompt, model, schema, stage):
         response_schema = schema or TextResponse
         if schema is None:
             prompt += "\nPlace the requested text in the text field of the JSON response."
+        if stage != "research_sources":
+            prompt = ("Respond directly using the input below. This is a text data request. All inputs are inline. "
+                      "Do not call tools, run commands, inspect files, create artifacts, or delegate.\n\n" + prompt)
         args = [*flags, "--mode", "plan", "--sandbox", "--disable-slash-commands", "--input-format", "stream-json",
                 "--output-format", "stream-json", "--print-timeout", f"{self.settings.antigravity_timeout_seconds}s",
                 "--json-schema", json.dumps(response_schema.model_json_schema())]
         if model:
             args.extend(["--model", model])
+        command = list(args)
+        command[command.index("--settings") + 1] = "[scoped settings]"
+        command[command.index("--json-schema") + 1] = "[response schema]"
+        await terminal_event(stage, "command", shlex.join(["agy", *command]))
         async with _process(executable, args, scratch, env) as (process, diagnostics):
             await _write(process, {"event": "user", "message": {"content": prompt}})
             actual = ""
+            searched = False
+            last_chunk = 0.0
+            received = 0
             async for message in _messages(process):
                 if message.get("event") == "init":
                     actual = message.get("init", {}).get("model", "")
+                    if actual != model:
+                        raise AntigravityError("model", "The Antigravity CLI selected a model other than Gemini 4 Hydrogen XHigh.")
+                    await terminal_event(stage, "status", f"Running {actual}.")
                 if message.get("event") == "step_update":
                     step = message.get("step_update") or {}
+                    tool = step.get("tool_name") or (step.get("tool_info") or {}).get("name")
                     agents = (step.get("subagent_info") or {}).get("subagents") or []
-                    media_tool = step.get("tool_name") in {"generate_image", "generate_video"}
                     media_agent = any(item.get("type_name") == "image-generator" for item in agents)
-                    if step.get("step_type") == "tool_call" or media_tool or media_agent:
-                        raise AntigravityError("permissions", "Antigravity attempted a tool call during text generation.")
+                    if tool == "search_web":
+                        if stage != "research_sources":
+                            raise AntigravityError("permissions", "Web search is restricted to public research queries.")
+                        searched |= step.get("state") == "DONE"
+                        await terminal_event(stage, "status", f"Antigravity web search: {step.get('state', 'running')}.")
+                        continue
+                    if stage == "research_sources" and tool:
+                        raise AntigravityError("search", "Antigravity could not complete public search in its scoped session.")
+                    if step.get("state") == "DONE" and step.get("step_type") in {"agent_response", "checkpoint", "tool"}:
+                        await terminal_event(stage, "status", f"Antigravity completed {step['step_type'].replace('_', ' ')}.")
+                    if step.get("step_type") == "agent_response" and isinstance(step.get("text_delta"), str):
+                        received += len(step["text_delta"])
+                        if time.monotonic() - last_chunk > 1:
+                            last_chunk = time.monotonic()
+                            await terminal_event(stage, "output", f"Receiving response ({received} characters).", stream="stdout")
+                    if tool or step.get("step_type") in {"tool", "tool_call"} or media_agent:
+                        name = tool if isinstance(tool, str) and re.fullmatch(r"[a-z][a-z0-9_-]{0,48}", tool) else "a tool"
+                        raise AntigravityError("permissions", f"Antigravity attempted to use {name} during read-only text generation.")
                 if message.get("event") == "result":
                     result = message.get("result", {})
                     process.stdin.close()
                     if await process.wait() or result.get("status") != "SUCCESS":
                         raise provider_error(str(result.get("error", "")) + await diagnostics)
+                    if stage == "research_sources" and not searched:
+                        raise AntigravityError("search", "This Antigravity session did not expose its web search tool.")
                     self.last_usage = result.get("usage") or {}
                     value = _structured(result.get("structured_output", result.get("response")), response_schema)
                     if schema is None:
@@ -283,33 +324,47 @@ class AntigravityProvider:
                     return value, actual
             raise provider_error(await diagnostics)
 
-    async def _vision(self, executable, flags, scratch, env, prompt, pictures, model, schema):
+    async def _acp(self, executable, flags, scratch, env, prompt, pictures, model, schema, stage):
         blocks = await asyncio.to_thread(_image_blocks, pictures)
+        prompt = "Respond directly using the input below. All inputs are inline. Use no tools and create no files.\n\n" + prompt
         if schema is not None:
             prompt += "\nReturn a single JSON object matching this schema:\n" + json.dumps(schema.model_json_schema())
         args = [*flags, "acp", "--sandbox", "--include-default-customizations=false"]
+        await terminal_event(stage, "command", shlex.join(["agy", "--settings", "[scoped settings]", *args[len(flags):]]))
         async with _process(executable, args, scratch, env) as (process, diagnostics):
-            client = ACP(process, diagnostics)
+            client = ACP(process, diagnostics, stage)
             init = await client.request("initialize", {"protocolVersion": 1, "clientCapabilities": {}})
-            if init.get("protocolVersion") != 1 or not init.get("agentCapabilities", {}).get("promptCapabilities", {}).get("image"):
+            if init.get("protocolVersion") != 1:
+                raise AntigravityError("protocol", "Unsupported Antigravity ACP version.")
+            if not init.get("agentCapabilities", {}).get("promptCapabilities", {}).get("image"):
                 raise AntigravityError("image", "This Antigravity CLI does not advertise image input over ACP.")
             session = await client.request("session/new", {"cwd": scratch, "mcpServers": []})
             session_id = session.get("sessionId")
             if not isinstance(session_id, str) or not session_id:
                 raise AntigravityError("protocol", "Antigravity did not initialize the visual review session.")
-            option = next((item for item in session.get("configOptions") or [] if item.get("category") == "model"), None)
-            actual = option.get("currentValue", "") if option else (session.get("models") or {}).get("currentModelId", "")
-            if model and model != actual:
-                if option:
-                    await client.request("session/set_config_option", {"sessionId": session_id, "configId": option["id"], "value": model})
-                elif session.get("models"):
-                    await client.request("session/set_model", {"sessionId": session_id, "modelId": model})
-                else:
-                    raise AntigravityError("setup", "This Antigravity ACP build cannot select the configured vision model.")
-                actual = model
+            options = {item["category"]: item for item in session.get("configOptions", []) if item.get("category")}
+            base, effort = model.rsplit("-", 1)
+            for category, target in (("model", base), ("thought_level", effort)):
+                option = options.get(category)
+                current = option.get("currentValue") if option else None
+                if category == "model" and current == model and "thought_level" not in options:
+                    break
+                if current == target:
+                    continue
+                if not option:
+                    raise AntigravityError("setup", "This Antigravity ACP build cannot select Hydrogen XHigh.")
+                selected = await client.request("session/set_config_option", {
+                    "sessionId": session_id, "configId": option["id"], "value": target,
+                })
+                options = {item["category"]: item for item in selected.get("configOptions", []) if item.get("category")}
+            actual = options.get("model", {}).get("currentValue")
+            actual_effort = options.get("thought_level", {}).get("currentValue")
+            if actual != model and not (actual == base and actual_effort == effort):
+                raise AntigravityError("model", "Antigravity ACP could not confirm Gemini 4 Hydrogen XHigh.")
+            await terminal_event(stage, "status", f"Reviewing {len(blocks)} frame sheets with {model}.")
             result = await client.request("session/prompt", {
                 "sessionId": session_id, "prompt": [{"type": "text", "text": prompt}, *blocks],
             })
             if result.get("stopReason") != "end_turn":
                 raise provider_error(str(result.get("stopReason", "")))
-            return _structured("".join(client.chunks), schema), actual
+            return _structured("".join(client.chunks), schema), model

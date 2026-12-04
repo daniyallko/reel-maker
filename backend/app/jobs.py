@@ -13,7 +13,6 @@ from app.media.audio import AudioProducer
 from app.media.editor import VideoEditor
 from app.media.poster import PosterArtDirector
 from app.media.prefilter import prefilter_assets
-from app.providers.gemini import GeminiProvider
 from app.providers.antigravity import AntigravityTrailerProvider
 from app.providers.mock import MockPerceptionProvider, MockScreenwriterProvider
 from app.schemas import (
@@ -171,10 +170,8 @@ class JobManager:
             else:
                 if sample:
                     perception = MockPerceptionProvider()
-                elif self.settings.effective_studio_provider == "antigravity":
-                    perception = AntigravityTrailerProvider(self.settings)
                 else:
-                    perception = GeminiProvider(self.settings.gemini_api_key or "")
+                    perception = AntigravityTrailerProvider(self.settings)
                 screenwriter = MockScreenwriterProvider() if sample else perception
                 graph = build_graph(
                     perception,

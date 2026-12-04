@@ -14,9 +14,7 @@ dependencies = [
   "pydantic>=2.10,<3",
   "pydantic-settings>=2.7,<3",
   "langgraph>=0.2,<2",
-  "google-genai>=3.5,<4",
   "playwright>=1.65,<2",
-  "ddgs>=9,<10",
   "beautifulsoup4>=4.14,<5",
   "opencv-python-headless>=4.10,<5",
   "imagehash>=4.3,<5",
@@ -25,16 +23,14 @@ dependencies = [
   "numpy>=2,<3",
   "rembg>=2.0.60,<3",
   "onnxruntime>=1.20,<2",
-  "edge-tts>=7,<8",
+  "piper-tts>=1.8,<2",
   "ffmpeg-python>=0.2,<1",
   "httpx>=0.28,<1",
   "cryptography>=45,<51",
 ]
 
 [project.optional-dependencies]
-kimi-local-voice = ["piper-tts>=1.8,<2"]
 dev = ["pytest>=8,<10", "pytest-asyncio>=0.25,<2"]
-anthropic = ["anthropic>=0.75,<1"]
 
 [tool.setuptools.packages.find]
 where = ["."]

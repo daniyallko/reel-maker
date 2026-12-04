@@ -82,7 +82,8 @@ export async function proxyOracle({ request, env }) {
     }
     const response = new Response(upstream.body, upstream);
     response.headers.delete("Set-Cookie");
-    response.headers.set("Cache-Control", "private, no-store");
+    const streaming = upstream.headers.get("content-type")?.startsWith("text/event-stream");
+    response.headers.set("Cache-Control", streaming ? "private, no-store, no-transform" : "private, no-store");
     return response;
   } catch {
     return new Response("The reel origin is unavailable.", { status: 502 });

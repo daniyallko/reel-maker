@@ -58,7 +58,7 @@ describe("StudioScreening active telemetry", () => {
     };
     render(<StudioScreening project={currentProject} connection="live" onRetry={vi.fn()} />);
     expect(screen.getByText(label)).toBeInTheDocument();
-    expect(screen.getByRole("img", { name: `${label} executing` })).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "Build log" })).toBeInTheDocument();
     for (const removed of ["External Story Researcher", "Viral Scriptwriter", "Nano Banana Visuals", "Gemini Studio Voice", "Motion Coder"]) {
       expect(screen.queryByText(removed)).not.toBeInTheDocument();
     }
@@ -69,12 +69,12 @@ describe("StudioScreening active telemetry", () => {
     render(<StudioScreening project={project} connection="live" onRetry={vi.fn()} />);
     expect(screen.getByRole("heading", { name: "Building your cinematic reel" })).toBeInTheDocument();
     expect(screen.getByText("Example documentary")).toBeInTheDocument();
-    expect(screen.getByRole("img", { name: "Story Researcher executing" })).toBeInTheDocument();
+    expect(screen.getByText("Story Researcher")).toBeInTheDocument();
     expect(screen.queryByText("Web Harvester")).not.toBeInTheDocument();
     expect(screen.queryByText("Narrative Scriptwriter")).not.toBeInTheDocument();
   });
 
-  it("animates to the next active process", async () => {
+  it("updates to the next active process", async () => {
     const { rerender } = render(<StudioScreening project={project} connection="live" onRetry={vi.fn()} />);
     const next: StudioProjectSnapshot = {
       ...project,
@@ -91,20 +91,15 @@ describe("StudioScreening active telemetry", () => {
       }],
     };
     rerender(<StudioScreening project={next} connection="live" onRetry={vi.fn()} />);
-    expect(await screen.findByRole("img", { name: "Narrative Scriptwriter executing" })).toBeInTheDocument();
-    await waitFor(() => expect(screen.queryByRole("img", { name: "Story Researcher executing" })).not.toBeInTheDocument());
+    expect(await screen.findByText("Narrative Scriptwriter")).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByText("Story Researcher")).not.toBeInTheDocument());
   });
 
-  it("streams backend responses with technical event metadata", () => {
+  it("shows a build log and the latest status before detailed events arrive", () => {
     render(<StudioScreening project={project} connection="live" onRetry={vi.fn()} />);
-    const log = screen.getByRole("log", { name: "Backend response stream" });
-    expect(log).toHaveTextContent("#000002");
-    expect(log).toHaveTextContent("researcher");
-    expect(log).toHaveTextContent("RUNNING");
-    expect(log).toHaveTextContent("10%");
+    const log = screen.getByRole("region", { name: "Build log" });
     expect(log).toHaveTextContent("Researching evidence for the story… (12s)");
-    expect(log).toHaveTextContent("UTC");
-    expect(log).toHaveTextContent("3 real source assets captured.");
+    expect(screen.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "10");
   });
 
   it("keeps backend responses visible and stops animation on failure", () => {
@@ -125,9 +120,9 @@ describe("StudioScreening active telemetry", () => {
       }],
     };
     render(<StudioScreening project={failed} connection="closed" onRetry={vi.fn()} />);
-    expect(screen.getByRole("log", { name: "Backend response stream" })).toHaveTextContent("Vision provider unavailable");
+    expect(screen.getByRole("region", { name: "Build log" })).toHaveTextContent("Vision provider unavailable");
     expect(screen.queryByRole("img", { name: /executing/ })).not.toBeInTheDocument();
-    expect(screen.getByRole("img", { name: "Pipeline failed" })).toBeInTheDocument();
+    expect(screen.getByText("Pipeline")).toBeInTheDocument();
   });
 
   it("does not render inline text sources as external links", () => {

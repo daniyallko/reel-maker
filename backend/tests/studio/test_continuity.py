@@ -12,7 +12,7 @@ from app.studio.asset_library import LookSettings
 from app.studio.continuity import ContinuityReport, continuity_review_times, evaluate_shot_continuity
 from app.studio.html_reel import ReelDesign, ReelEdits, write_json
 from app.studio.jobs import StudioJob
-from app.studio.kimi_only import compose_film_html
+from app.studio.directed_reel import compose_film_html
 from app.studio.providers import fallback_visuals
 from app.studio.schemas import SourceCitation, StoryScene, StudioOutput, VerifiedClaim
 from app.studio.shot_plan import (

@@ -174,11 +174,11 @@ async def register_created_project(request: Request, snapshot, pipeline: str):
     return snapshot
 
 
-async def can_stream(request: Request, project_id: str, pipeline: str) -> bool:
+async def can_stream(request: Request, project_id: str, pipeline: str, level: str = "view") -> bool:
     actor = getattr(request.state, "actor", None)
     if actor is None:
         return True
-    return await asyncio.to_thread(request.app.state.project_access.allows, project_id, actor, "view", pipeline)
+    return await asyncio.to_thread(request.app.state.project_access.allows, project_id, actor, level, pipeline)
 
 
 async def update_grant(request: Request, project_id: str, subject: str, role: str | None, pipeline: str):

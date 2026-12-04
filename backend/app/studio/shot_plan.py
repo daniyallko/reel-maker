@@ -29,6 +29,7 @@ from app.studio.motion_recipes import MotionRecipe, recipe_body
 from app.studio.reel_timeline import FPS, ReelClip, _atomic_file, artifact_key, resolve_clips
 from app.studio.schemas import (
     SceneMetric,
+    ResolvedShotEvent,
     ScoreDirection,
     SourceCitation,
     Storyboard,
@@ -37,6 +38,7 @@ from app.studio.schemas import (
     VerifiedClaim,
 )
 from app.studio.spatial import SpatialRecipe, inject_spatial_stage
+from app.studio.timebase import DIRECTED_TARGET_FRAMES
 from app.studio.urls import configure_offline_page, localize_motion_html
 
 if TYPE_CHECKING:
@@ -140,7 +142,7 @@ class ShotTake(BaseModel):
     status: Literal["approved", "draft", "rejected"] = "draft"
     label: str = Field(default="", max_length=120)
     note: str = Field(default="", max_length=500)
-    duration_frames: int = Field(ge=15, le=40 * FPS)
+    duration_frames: int = Field(ge=15, le=DIRECTED_TARGET_FRAMES)
     extension_frames: int = Field(default=0, ge=0, le=600)
     treatment: CameraTreatment = Field(default_factory=CameraTreatment)
     asset_refs: list[ShotAssetRef] = Field(default_factory=list)
@@ -155,7 +157,7 @@ class ShotTake(BaseModel):
 class ShotSpec(BaseModel):
     shot_id: str = Field(min_length=1, max_length=80)
     purpose: str = Field(default="story_beat", max_length=80)
-    duration_frames: int = Field(ge=15, le=40 * FPS)
+    duration_frames: int = Field(ge=15, le=DIRECTED_TARGET_FRAMES)
     headline: str = Field(max_length=80)
     narration: str = ""
     visual_prompt: str = ""
@@ -164,6 +166,10 @@ class ShotSpec(BaseModel):
     camera: Literal["push_in", "pull_out", "pan_left", "pan_right", "static"] = "push_in"
     animation: Literal["clip_reveal", "stagger", "counter_roll", "path_draw", "parallax"] = "clip_reveal"
     transition: Literal["cut", "wipe", "whip", "dissolve"] = "cut"
+    transition_frames: int | None = Field(default=None, ge=0, le=12)
+    beat_id: str = ""
+    subject_id: str = ""
+    events: list[ResolvedShotEvent] = Field(default_factory=list, max_length=8)
     sfx: Literal["whoosh", "pop", "bass_drop", "none"] = "none"
     tone: Literal["neutral", "curious", "measured", "building", "reflective"] = "neutral"
     delivery: str = ""
@@ -193,7 +199,8 @@ class ShotSpec(BaseModel):
 
 
 class ShotPlan(BaseModel):
-    version: Literal[1] = 1
+    version: Literal[1, 2] = 1
+    target_frames: int | None = Field(default=None, ge=30, le=DIRECTED_TARGET_FRAMES)
     plan_revision: int = 0
     fps: int = FPS
     title: str
@@ -217,8 +224,8 @@ class ShotPlan(BaseModel):
         if len(ids) != len(set(ids)):
             raise ValueError("Shot IDs must be unique.")
         total = self.total_frames
-        if not self.fps <= total <= 40 * self.fps:
-            raise ValueError("Total shot plan duration must stay between 1 and 40 seconds.")
+        if not self.fps <= total <= DIRECTED_TARGET_FRAMES:
+            raise ValueError("Total shot plan duration must stay between 1 and 60 seconds.")
         return self
 
     @property
@@ -238,7 +245,8 @@ class ShotPlan(BaseModel):
         clips: list[ReelClip] = []
         for shot in self.shots:
             end = cursor + shot.duration_frames
-            clips.append(ReelClip(id=shot.shot_id, scene_id=shot.shot_id, start=cursor, end=end))
+            clips.append(ReelClip(id=shot.shot_id, scene_id=shot.shot_id, start=cursor, end=end,
+                                  transition_frames=shot.transition_frames))
             cursor = end
         return clips
 
@@ -262,6 +270,10 @@ class ShotPlan(BaseModel):
                     camera=shot.camera,
                     animation=shot.animation,
                     transition=shot.transition,
+                    transition_frames=shot.transition_frames,
+                    beat_id=shot.beat_id,
+                    subject_id=shot.subject_id,
+                    events=shot.events,
                     sfx=shot.sfx,
                     tone=shot.tone,
                     delivery=shot.delivery,
@@ -275,7 +287,7 @@ class ShotPlan(BaseModel):
 
 class ShotTakeInput(BaseModel):
     treatment: CameraTreatment
-    duration_frames: int | None = Field(default=None, ge=15, le=40 * FPS)
+    duration_frames: int | None = Field(default=None, ge=15, le=DIRECTED_TARGET_FRAMES)
     label: str = Field(default="", max_length=120)
     note: str = Field(default="", max_length=500)
     asset_refs: list[ShotAssetRef] | None = Field(default=None, max_length=12)
@@ -289,6 +301,10 @@ class ShotLockInput(BaseModel):
 
 class ShotDraftInput(BaseModel):
     note: str = Field(min_length=1, max_length=1000)
+
+
+class ShotEventInput(BaseModel):
+    frame: int = Field(ge=0, lt=DIRECTED_TARGET_FRAMES)
 
 
 def shot_plan_path(directory: Path) -> Path:
@@ -396,6 +412,10 @@ def build_shot_plan_from_storyboard(
                 camera=scene.camera,
                 animation=scene.animation,
                 transition=scene.transition,
+                transition_frames=scene.transition_frames,
+                beat_id=scene.beat_id,
+                subject_id=scene.subject_id,
+                events=scene.events,
                 sfx=scene.sfx,
                 tone=scene.tone,
                 delivery=scene.delivery,
@@ -411,6 +431,8 @@ def build_shot_plan_from_storyboard(
             )
         )
     return ShotPlan(
+        version=getattr(board, "timing_version", 1),
+        target_frames=DIRECTED_TARGET_FRAMES if getattr(board, "timing_version", 1) == 2 else None,
         title=board.title,
         style=board.style,
         voice=board.voice,
@@ -714,12 +736,13 @@ def _inject_dom_camera_bridge(html: str, plan: ShotPlan, original_scenes=None) -
 
 
 def compile_shot_plan_html(directory: Path, plan: ShotPlan, base_html: str | None = None) -> str:
-    from app.studio.kimi_only import _normalize_palette, compose_film_html
+    from app.studio.directed_reel import _normalize_palette, compose_film_html
 
     approved = [shot.approved_take() for shot in plan.shots]
     spatial = [{
         "start": scene.start, "end": scene.end,
         "recipe": take.spatial_recipe.model_dump() if take.spatial_recipe else None,
+        "events": {item.id: min(item.frame, take.duration_frames - 1) / take.duration_frames for item in scene.events},
         "treatment": take.treatment.model_dump(),
         "filter": look_css_filter(take.look) if take.look and not take.look.is_identity() else "",
     } for scene, take in zip(plan.to_scenes(), approved, strict=True)]
@@ -806,6 +829,9 @@ def _commit_plan_change(directory: Path, plan: ShotPlan, edits: ReelEdits, *, re
     if recompile:
         timing_changed = old_plan.to_source_clips() != plan.to_source_clips()
         if timing_changed:
+            for shot in plan.shots:
+                shot.events = [item.model_copy(update={"frame": min(item.frame, shot.duration_frames - 1)})
+                               for item in shot.events]
             _sync_clips_after_duration_change(edits, old_plan.to_source_clips(), plan.to_source_clips())
             resolve_clips(plan, edits.design)
         base_html = load_motion(directory) if (directory / "motion.txt").is_file() else None
@@ -822,6 +848,28 @@ def _commit_plan_change(directory: Path, plan: ShotPlan, edits: ReelEdits, *, re
     edits.revision += 1
     save_shot_plan(directory, plan)
     write_json(directory / "reel-edits.json", edits)
+
+
+def set_shot_event_frame(directory: Path, shot_id: str, event_id: str, frame: int, revision: int):
+    from app.studio.html_reel import read_edits
+
+    edits = read_edits(directory)
+    if edits.revision != revision:
+        raise ValueError("Reload the latest reel before adjusting a cue.")
+    plan = load_shot_plan(directory)
+    shot = next((item for item in plan.shots if item.shot_id == shot_id), None)
+    if shot is None:
+        raise LookupError("Shot not found.")
+    if shot.locked:
+        raise PermissionError("Unlock this shot before adjusting a cue.")
+    if not 0 <= frame < shot.duration_frames:
+        raise ValueError("The cue must be inside the current shot.")
+    for index, item in enumerate(shot.events):
+        if item.id == event_id:
+            shot.events[index] = item.model_copy(update={"frame": frame, "estimated": False, "word_index": None, "offset_frames": 0})
+            _commit_plan_change(directory, plan, edits, recompile=True)
+            return plan, edits
+    raise LookupError("Cue not found.")
 
 
 def create_shot_take(
@@ -893,6 +941,8 @@ def approve_shot_take_with_plan(
         raise LookupError(f"Take {take_id} not found.")
     if shot.locked:
         raise PermissionError("Unlock this shot before approving a take.")
+    if plan.total_frames - shot.duration_frames + candidate.duration_frames > DIRECTED_TARGET_FRAMES:
+        raise ValueError("The approved take would extend the reel past 60 seconds.")
     library = load_asset_library(directory)
     for ref in candidate.asset_refs:
         asset = library.get(ref.asset_id)
@@ -957,6 +1007,8 @@ def restore_shot_take(
     target = next((item for item in shot.takes if item.take_id == previous_id), None)
     if target is None:
         raise LookupError("The previous take is no longer available.")
+    if plan.total_frames - shot.duration_frames + target.duration_frames > DIRECTED_TARGET_FRAMES:
+        raise ValueError("The restored take would extend the reel past 60 seconds.")
     for item in shot.takes:
         if item.take_id == previous_id:
             item.status = "approved"
@@ -1017,8 +1069,8 @@ def extend_shot_take(
     approved = shot.approved_take()
     new_duration = approved.duration_frames + extra_frames
     total_after = sum(item.duration_frames for item in plan.shots) - shot.duration_frames + new_duration
-    if new_duration > 40 * plan.fps or total_after > 40 * plan.fps:
-        raise ValueError("Extended reel duration exceeds the 40-second ceiling.")
+    if new_duration > DIRECTED_TARGET_FRAMES or total_after > DIRECTED_TARGET_FRAMES:
+        raise ValueError("Extended reel duration exceeds the 60-second ceiling.")
     library = load_asset_library(directory)
     for ref in approved.asset_refs:
         asset = library.get(ref.asset_id)

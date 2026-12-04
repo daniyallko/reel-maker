@@ -39,7 +39,7 @@ async def test_cancel_resume_and_reload_preserve_event_sequence(tmp_path, monkey
             await asyncio.Event().wait()
         raise RuntimeError("Test stop after resume.")
 
-    monkeypatch.setattr("app.studio.kimi_only.make_film", produce)
+    monkeypatch.setattr("app.studio.directed_reel.make_film", produce)
     settings = Settings(_env_file=None, data_dir=tmp_path, studio_ai_provider="antigravity")
     manager = StudioJobManager(settings)
     snapshot = await manager.create_input("Follow the bike chain.", "deep_dive", "Fenrir", [])

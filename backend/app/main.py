@@ -93,7 +93,7 @@ async def verify_deployed_origin(request: Request, call_next):
             if not is_create:
                 level = ("owner" if action and action.startswith("grants") else
                          "edit" if studio and action and action.split("/", 1)[0] in {
-                             "scene-draft", "shots", "assets", "continuity", "voice", "music-preview",
+                             "scene-draft", "shots", "assets", "continuity", "voice", "music-preview", "terminal",
                          } else
                          "view" if request.method in {"GET", "HEAD"} else "edit")
                 if not await asyncio.to_thread(access.allows, project_id, actor, level, "studio" if studio else "trailer"):

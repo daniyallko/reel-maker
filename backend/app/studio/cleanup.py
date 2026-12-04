@@ -137,9 +137,12 @@ def cleanup_stills(root: Path, days: int, apply: bool) -> CleanupResult:
 
 
 async def run_storage_cleanup(root: Path):
+    from app.studio.terminal import TerminalJournal
+
     while True:
         try:
             result = await asyncio.to_thread(cleanup_storage, root, apply=True)
+            await asyncio.to_thread(TerminalJournal(root).expire)
             if result.files or result.failures:
                 logger.info("Studio storage cleanup removed %d files (%d bytes), with %d failures",
                             result.files, result.bytes, result.failures)
