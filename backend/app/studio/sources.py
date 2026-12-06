@@ -81,6 +81,27 @@ def _docx_text(data: bytes) -> str:
     ).strip()
 
 
+def extract_document_text(suffix: str, data: bytes) -> str:
+    if len(data) > MAX_FILE_BYTES:
+        raise ValueError("Each uploaded file must be at most 10 MB.")
+    if suffix == ".pdf":
+        text = _pdf_text(data)
+    elif suffix == ".docx":
+        text = _docx_text(data)
+    elif suffix in {".txt", ".md"}:
+        try:
+            text = data.decode("utf-8-sig").strip()
+        except UnicodeDecodeError as error:
+            raise ValueError("Text files must use UTF-8 encoding.") from error
+    else:
+        raise ValueError("Use a PDF, DOCX, TXT, or Markdown file.")
+    if not text:
+        raise ValueError("The document has no extractable text. Paste the text or attach a searchable document.")
+    if len(text) > MAX_TEXT_CHARS:
+        raise ValueError("Extracted text must contain at most 30,000 characters.")
+    return text
+
+
 def ingest_uploads(files: list[tuple[str, str, bytes]], project_dir: Path) -> tuple[str, list[StudioAsset], list[Path]]:
     if len(files) > MAX_FILES:
         raise ValueError("Upload at most 8 files.")

@@ -1,12 +1,14 @@
 # LINK2REEL
 
-Autonomous research-to-motion-video studio. A topic, description, public URL, document, image set, or mixed brief becomes a sourced 30–40 second vertical video with typed cinematic scenes, studio narration, deterministic HTML motion, and scene-bounded word captions.
+LINK2REEL builds playable 2D levels from a brief or source notes. Open **Puzzle Games** for educational card games or **Reel Studio** for sourced vertical motion reels. **Projects** lists saved games and reels.
 
 ## Run
 
 - Frontend: http://localhost:3000
 - Backend: http://localhost:8000
-- Health: http://localhost:8000/api/health
+- Process health: http://localhost:8000/api/health
+- Game storage readiness: http://localhost:8000/api/games/ready
+- Reel readiness: http://localhost:8000/api/reels/ready
 
 Requirements: Python 3.12, Node 22+, FFmpeg with `libx264`, `libass`, and `flite`, and Playwright Chromium.
 
@@ -31,13 +33,29 @@ NODE_OPTIONS=--max-old-space-size=1536 npm --prefix frontend run dev -- --hostna
 
 Sign in to Antigravity CLI under the Linux or WSL user running the backend. Use **Watch portfolio demo** for the offline sample.
 
-## 2026 model stack
+## Arcade controls
 
-- `gemini-4-hydrogen` (`thinking_level=HIGH`) for research planning and synthesis, storyboards, motion HTML, and the six-criterion Vision audit.
-- `gemini-nano-banana-2.1` for requested vertical generated artwork and the cover thumbnail. Screenshots, supplied images, and procedural scenes use their directed asset paths instead.
-- `gemini-3.8-flash-tts` through `v1beta` for Charon, Fenrir, Puck, and Aoede narration. Transcript text stays verbatim; style travels on `Part.speech_metadata`.
+Open the homepage and choose **Play demo**, or create a level from a brief. The keyboard and controller controls also work in shared levels.
 
-Provider failures have deterministic visual, audio, script, and motion fallbacks. No generated HTML may load external scripts or resources. Fallbacks do not claim external research, exact word-level TTS timestamps, or an AI review that did not occur.
+| Action | Keyboard | Standard gamepad |
+| --- | --- | --- |
+| Move | Left/Right or A/D | D-pad or left stick |
+| Jump, then jump again in midair | Space, Up, or W | Bottom face button |
+| Fire in run-and-gun | X or J | Left face button or right trigger |
+| Pause or resume | Escape or P | Menu/Start |
+| Restart | R | Menu/Start after clearing the level |
+
+Click or tab into the play area for keyboard shortcuts. Press any controller button to let the browser detect it. [Gamepad standard mapping](https://www.w3.org/TR/gamepad/#remapping)
+
+## Model stack and revision jobs
+
+- Antigravity CLI uses `gemini-4-hydrogen-xhigh` for reel direction, claims, and visual review, and for optional game revisions.
+- Reels use local Piper narration, Chromium for browser frame capture, and FFmpeg for MP4 downloads. SVG, canvas, and CSS 3D render supported motion graphics locally.
+- Game creation and playback run locally in the browser. Explicit AI revision requests queue in SQLite and can be canceled. The original game stays playable while the revision runs.
+
+Game drafts retain saved revisions. Published links point to separate snapshots and can be revoked in **Projects**. In a protected deployment, recipients need dashboard access and the share link. Raw source files and notes stay out of published snapshots.
+
+Run the arcade browser smoke with `node tests/arcade-controls-e2e.mjs` in `frontend`. Set `GAME_TEST_BROWSER=firefox` or `GAME_TEST_BROWSER=webkit` to check another engine. For hardware acceptance, pair a standard-mapped controller and verify movement, double-jump, fire, pause and resume, and disconnect during play on both the editor and shared player.
 
 ## Production graph
 

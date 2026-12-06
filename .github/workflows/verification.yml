@@ -43,7 +43,7 @@ jobs:
           npm run typecheck
           node --test tests/pages-proxy.node.mjs
           CLOUDFLARE_PAGES=1 npm run build -- --webpack
-          npx playwright install chromium
+          npx playwright install --with-deps chromium firefox webkit
       - name: Run offline browser smoke
         run: |
           python -m uvicorn app.main:app --app-dir backend --host 127.0.0.1 --port 8000 > /tmp/reel-api.log 2>&1 &
@@ -58,6 +58,10 @@ jobs:
           done
           cd frontend
           node tests/studio-e2e.mjs
+          node tests/arcade-controls-e2e.mjs
+          node tests/game-projects-e2e.mjs
+          GAME_TEST_BROWSER=firefox node tests/arcade-controls-e2e.mjs
+          GAME_TEST_BROWSER=webkit node tests/arcade-controls-e2e.mjs
       - name: Save browser test artifacts
         if: always()
         uses: actions/upload-artifact@v4

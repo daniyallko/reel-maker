@@ -5,7 +5,7 @@ import pytest
 from PIL import Image
 from pydantic import ValidationError
 
-from app.studio.research import fallback_research_plan, fallback_research_report, research_queries, research_url
+from app.studio.research import fallback_research_plan, fallback_research_report, lookup_research, research_queries, research_url
 from app.studio.schemas import EvidenceClaim, ResearchPlan, ResearchReport, SourceBundle, SourceCitation
 from app.studio.sources import ingest_text
 
@@ -80,6 +80,35 @@ async def test_failed_url_research_report_retains_supplied_evidence(monkeypatch)
 async def test_inline_research_does_not_invent_primary_source(monkeypatch):
     monkeypatch.delenv("FIRECRAWL_API_KEY", raising=False)
     assert await research_queries("inline://text", ["ocean robots"], timeout=1) == []
+
+
+@pytest.mark.asyncio
+async def test_blocked_antigravity_search_recovers_with_fetched_article_text(tmp_path, monkeypatch):
+    from bs4 import BeautifulSoup
+
+    from app.studio.antigravity import AntigravityError
+
+    async def blocked(prompt, **kwargs):
+        assert kwargs["stage"] == "research_sources"
+        raise AntigravityError("search", "Public search was interrupted by a blocked read_file request.")
+
+    async def fetch(client, url, *, host):
+        assert host == "en.wikipedia.org"
+        assert url == "https://en.wikipedia.org/wiki/Photosynthesis"
+        return url, BeautifulSoup(
+            "<h1>Photosynthesis</h1><main><nav><p>This navigation paragraph contains no useful evidence for a reel.</p></nav>"
+            "<p>Plants use light energy to convert carbon dioxide and water into sugars.</p></main>", "html.parser",
+        )
+
+    monkeypatch.setattr("app.studio.research._public_html", fetch)
+    result = await lookup_research(
+        "inline://text", ["photosynthesis light reactions", "photosynthesis carbon fixation"],
+        provider=SimpleNamespace(generate=blocked), directory=tmp_path,
+    )
+    assert result.status == "retrieved"
+    source, = result.sources
+    assert source.title == "Photosynthesis"
+    assert source.content == "Plants use light energy to convert carbon dioxide and water into sugars."
 
 
 @pytest.mark.asyncio

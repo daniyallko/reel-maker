@@ -3,6 +3,8 @@ import { Anton_SC, Space_Mono } from "next/font/google";
 import "./globals.css";
 import "./glyph-fonts.css";
 import "./glyph.css";
+import "./mini-game.css";
+import "./arcade.css";
 
 const spaceMono = Space_Mono({
   subsets: ["latin"],

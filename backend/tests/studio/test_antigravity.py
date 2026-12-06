@@ -1,4 +1,6 @@
 import json
+import os
+import signal
 import sys
 
 import pytest
@@ -39,6 +41,39 @@ print(json.dumps({"event":"init","init":{"model":"gemini-4-hydrogen-xhigh"}}), f
 print(json.dumps({"event":"result","result":{"status":"SUCCESS","structured_output":{"usable":True}}}), flush=True)
 """)
     assert json.loads(await provider.generate("Assess this.", schema=Review)) == {"usable": True}
+
+
+@pytest.mark.asyncio
+async def test_headless_validates_json_response_when_structured_output_is_null(tmp_path):
+    provider = launcher(tmp_path, """
+import json, sys
+sys.stdin.readline()
+print(json.dumps({"event":"init","init":{"model":"gemini-4-hydrogen-xhigh"}}), flush=True)
+print(json.dumps({"event":"result","result":{"status":"SUCCESS","structured_output":None,
+                                           "response":json.dumps({"usable":True})}}), flush=True)
+""")
+    assert json.loads(await provider.generate("Assess this.", schema=Review)) == {"usable": True}
+
+
+@pytest.mark.asyncio
+async def test_headless_closes_input_and_cleans_up_the_group_after_the_leader_exits(tmp_path, monkeypatch):
+    attempts = []
+    kill_group = os.killpg
+
+    def record_cleanup(group, sig):
+        attempts.append(sig)
+        kill_group(group, sig)
+
+    monkeypatch.setattr("app.studio.antigravity.os.killpg", record_cleanup)
+    provider = launcher(tmp_path, """
+import json, sys
+sys.stdin.readline()
+assert sys.stdin.read() == ""
+print(json.dumps({"event":"init","init":{"model":"gemini-4-hydrogen-xhigh"}}), flush=True)
+print(json.dumps({"event":"result","result":{"status":"SUCCESS","structured_output":{"usable":True}}}), flush=True)
+""")
+    assert json.loads(await provider.generate("Review", schema=Review)) == {"usable": True}
+    assert attempts == [signal.SIGKILL]
 
 
 @pytest.mark.asyncio

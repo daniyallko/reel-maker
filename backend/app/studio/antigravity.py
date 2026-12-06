@@ -15,7 +15,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from PIL import Image
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 from app.config import ANTIGRAVITY_MODEL
 from app.studio.terminal import terminal_event
 
@@ -75,11 +75,11 @@ async def _process(executable, args, directory, env):
     try:
         yield process, diagnostics
     finally:
-        if process.returncode is None:
-            try:
-                os.killpg(process.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
+        # A CLI helper can outlive the session leader and keep listening after a successful turn.
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
         await process.wait()
         await diagnostics
 
@@ -119,6 +119,10 @@ def _structured(value, schema: type[BaseModel] | None) -> str:
             return schema.model_validate(value).model_dump_json(exclude_none=True)
         if isinstance(value, str) and _text(value):
             return _text(value)
+    except ValidationError as exc:
+        fields = [f"{'.'.join(map(str, item['loc'])) or 'response'} ({item['type']})"
+                  for item in exc.errors(include_input=False)[:3]]
+        raise ValueError("Antigravity returned output outside the stage schema at " + ", ".join(fields) + ".") from exc
     except ValueError as exc:
         raise ValueError("Antigravity returned output outside the stage schema.") from exc
     raise ValueError("Antigravity returned an empty or invalid stage response.")
@@ -277,6 +281,8 @@ class AntigravityProvider:
         await terminal_event(stage, "command", shlex.join(["agy", *command]))
         async with _process(executable, args, scratch, env) as (process, diagnostics):
             await _write(process, {"event": "user", "message": {"content": prompt}})
+            # Each stage owns one turn. EOF lets the CLI finish and retire its helpers with that turn.
+            process.stdin.close()
             actual = ""
             searched = False
             last_chunk = 0.0
@@ -299,7 +305,8 @@ class AntigravityProvider:
                         await terminal_event(stage, "status", f"Antigravity web search: {step.get('state', 'running')}.")
                         continue
                     if stage == "research_sources" and tool:
-                        raise AntigravityError("search", "Antigravity could not complete public search in its scoped session.")
+                        name = tool if isinstance(tool, str) and re.fullmatch(r"[a-z][a-z0-9_-]{0,48}", tool) else "another tool"
+                        raise AntigravityError("search", f"Public search was interrupted by a blocked {name} request.")
                     if step.get("state") == "DONE" and step.get("step_type") in {"agent_response", "checkpoint", "tool"}:
                         await terminal_event(stage, "status", f"Antigravity completed {step['step_type'].replace('_', ' ')}.")
                     if step.get("step_type") == "agent_response" and isinstance(step.get("text_delta"), str):
@@ -312,13 +319,13 @@ class AntigravityProvider:
                         raise AntigravityError("permissions", f"Antigravity attempted to use {name} during read-only text generation.")
                 if message.get("event") == "result":
                     result = message.get("result", {})
-                    process.stdin.close()
                     if await process.wait() or result.get("status") != "SUCCESS":
                         raise provider_error(str(result.get("error", "")) + await diagnostics)
                     if stage == "research_sources" and not searched:
                         raise AntigravityError("search", "This Antigravity session did not expose its web search tool.")
                     self.last_usage = result.get("usage") or {}
-                    value = _structured(result.get("structured_output", result.get("response")), response_schema)
+                    structured = result.get("structured_output")
+                    value = _structured(result.get("response") if structured is None else structured, response_schema)
                     if schema is None:
                         value = _structured(TextResponse.model_validate_json(value).text, None)
                     return value, actual

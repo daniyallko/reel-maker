@@ -1,0 +1,89 @@
+.arcade-screen {
+  color: #e6e6e6; background: radial-gradient(ellipse at 65% 0%, #182133, #080b12 64%);
+  min-height: 100vh; font: 400 15px/1.55 Geist, system-ui, sans-serif;
+}
+.arcade-home-links { display:flex; justify-content:center; flex-wrap:wrap; gap:6px 16px; }
+.arcade-home-links a { text-decoration:underline; text-underline-offset:4px; }
+.arcade-nav {
+  width: min(100% - 32px, 1090px); margin: 0 auto; padding: 20px 0;
+  display: flex; justify-content: space-between; gap: 12px; align-items: center;
+  border-bottom: 1px solid #ffffff24; font: 500 13px "Geist Mono", monospace;
+}
+.arcade-nav > div { display: flex; justify-content: end; gap: 14px; flex-wrap: wrap; }
+.arcade-screen a { color: #c8dafa; text-underline-offset: 4px; }
+.arcade-screen a:hover { text-decoration: underline; }
+.arcade-screen :focus-visible { outline: 2px solid #aac8fc; outline-offset: 3px; }
+.arcade-workspace { width: min(100% - 32px, 960px); margin: 0 auto; padding: 33px 0 60px; }
+.arcade-heading.hero-copy { width: 100%; margin-bottom: 20px; text-align: left; }
+.arcade-heading.hero-copy h1 { font-size: clamp(30px, 6vw, 66px); overflow-wrap: anywhere; }
+.arcade-heading.hero-copy p { margin-left: 0; margin-right: 0; }
+.arcade-player {
+  padding: 11px; background: #080c15aa; border: 1px solid #ffffff27; border-radius: 16px; box-shadow: 0 18px 42px #0007;
+}
+.arcade-hud { display: flex; align-items: center; gap: 11px; padding: 3px 3px 9px; flex-wrap: wrap; font: 12px "Geist Mono", monospace; }
+.arcade-hud progress { flex: 1 1 70px; max-width: 100%; min-width: 50px; height: 7px; accent-color: #a2c2f3; }
+.arcade-stage { position: relative; border-radius: 9px; overflow: hidden; background: #152235; }
+.arcade-stage canvas { width: 100%; height: auto; display: block; aspect-ratio: 16 / 9; image-rendering: pixelated; }
+.arcade-screen button {
+  display: inline-flex; align-items:center; justify-content:center;
+  color:#ececec; background:#151d29; border:1px solid #ffffff2b; min-height:42px; padding:8px 13px;
+  border-radius:10px; font:600 14px Geist,system-ui,sans-serif;
+}
+.arcade-screen button:hover:not(:disabled) { background:#e6ebf4; color:#131725; }
+.arcade-controls, .arcade-controls > div, .arcade-player-footer, .arcade-toolbar, .arcade-share {
+  display:flex; align-items:center; gap:8px; flex-wrap:wrap;
+}
+.arcade-controls { justify-content:space-between; margin-top:11px; }
+.arcade-controls button { min-width:58px; min-height:46px; touch-action:none; user-select:none; }
+.arcade-player-footer { margin-top:10px; }
+.arcade-player-footer p { margin:0 auto 0 0; color:#aab6ca; font:12px/1.45 "Geist Mono",monospace; }
+.arcade-input-help { flex:1 1 480px; }
+.arcade-input-help p + p { margin-top:3px; }
+.arcade-input-help strong { color:#dbe7fb; }
+.arcade-player-footer button { min-height:32px; font-size:12px; }
+.arcade-toolbar { margin:14px 0; }
+.arcade-overlay {
+  position:absolute; inset:0; display:grid; align-content:center; justify-items:center; gap:12px;
+  background:#0b1029cb; font:700 clamp(21px,5vw,44px) Geist,sans-serif;
+}
+.arcade-message { margin:9px 0 0; padding:7px 9px; color:#c5eece; overflow-wrap:anywhere; font:13px/1.45 Geist,sans-serif; }
+.arcade-error { color:#ffc1c8; }
+.arcade-share { background:#0e1725; border:1px solid #ffffff2b; margin:12px 0; padding:13px; border-radius:11px; }
+.arcade-share label { flex:1 1 240px; }
+.arcade-editor.glass {
+  position:relative; padding:16px; border-radius:16px;
+  --tint:1; --edge:1; backdrop-filter:blur(8px) saturate(145%);
+}
+.arcade-fields { display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:8px; margin-bottom:10px; align-items:end; }
+.arcade-editor label, .arcade-share label { display:grid; gap:4px; font-size:13px; color:#d2daed; }
+.arcade-screen :is(input,select) {
+  width:100%; box-sizing:border-box; border:1px solid #ffffff2b; border-radius:8px; padding:7px 9px; min-height:40px;
+  background:#0e101a; color:#e6e6e6; font:400 14px Geist,sans-serif;
+}
+.arcade-editor details { padding:9px 0; border-top:1px solid #ffffff20; }
+.arcade-editor summary { cursor:pointer; font-weight:600; margin-bottom:8px; }
+.arcade-clue-field { margin:5px 0; }
+.arcade-back { display:inline-block; margin-top:14px; }
+.game-project-tools { display:flex; flex-wrap:wrap; align-items:center; gap:8px 12px; margin:12px 0; font-size:13px; }
+.game-project-tools button { padding:7px 10px; border:1px solid currentColor; border-radius:8px; }
+.game-project-tools label { display:flex; align-items:center; gap:7px; }
+.game-project-tools label select { width:auto; margin:0; }
+.project-games { border-bottom:1px solid #ffffff42; padding-bottom:22px; margin-bottom:20px; }
+.project-games :is(h2,h3) { font-weight:700; margin:8px 0; }
+.project-games ul { list-style:none; padding:0; display:grid; gap:7px; }
+.project-games li { display:flex; flex-wrap:wrap; align-items:center; gap:9px; padding:10px; border:1px solid #ffffff35; border-radius:8px; }
+.project-games li a { text-decoration:underline; }
+.project-games small { color:#bac7e1; }
+.level-map-editor { margin:12px 0 17px; }
+.level-map-editor p { font-size:13px; color:#aab6ca; }
+.level-map { position:relative; height:160px; margin-top:8px; border:1px solid #ffffff38; border-radius:10px; background:#101b2d; }
+.level-map-floor { position:absolute; top:81.5%; height:10%; background:#427966; border-top:2px solid #bae6ca; }
+.level-map-anchor { position:absolute; top:37%; transform:translateX(-50%); color:#b8d5fb; font-size:10px; }
+.level-map button { position:absolute; min-height:24px; min-width:22px; touch-action:none; padding:0; background:#23446b; font-size:11px; cursor:grab; }
+.level-map button:active { cursor:grabbing; }
+@media (max-width: 420px) {
+  .arcade-hud { display:grid; grid-template-columns:1fr 1fr; }
+  .arcade-hud progress { width:100%; }
+  .arcade-workspace { width:calc(100% - 18px); }
+  .game-studio .mg-header nav { flex-wrap:wrap; justify-content:flex-end; gap:4px 10px; }
+}

@@ -61,7 +61,9 @@ The thumbnail expiry command only reports candidates by default. Use its `--appl
 
 The backend sweeps disposable files on startup and every 15 minutes. Files become eligible 24 hours after their last write. The sweep covers timeline thumbnails, generated scores, waveform caches, intermediate frames from completed Studio reels, and abandoned export fragments. It retains source uploads, approved playback and downloads, resumable generation files, and active export inputs. Use `cleanup` for a dry run or `cleanup --apply` for an immediate sweep. Set `STUDIO_CLEANUP_ENABLED=false` in the backend environment to disable scheduled sweeps.
 
-The timing report separates provider wait and execution when timings are available. It also separates export queue, preparation, encoding, and validation times. Compare matched test inputs and runtime settings before using the medians to judge a release.
+Check `/api/games/ready` for writable game storage and `/api/reels/ready` for the full media runtime. `/api/ready` remains the reel readiness endpoint for existing deployments. Include `games.sqlite3` in the data snapshot so game drafts, active share links, and queued revisions can be restored.
+
+Run `python -m app.studio_admin timing-report` from the backend environment. It reports per-stage queue and execution timing, total and p95, cache hits, and failed attempts by category, plus export timings. Compare matched inputs when judging a release.
 
 ## Verify
 

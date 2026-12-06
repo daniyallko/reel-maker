@@ -12,7 +12,7 @@ class UploadBodyLimit:
         self.settings = settings
 
     async def __call__(self, scope, receive, send):
-        if scope["type"] != "http" or scope.get("method") != "POST":
+        if scope["type"] != "http" or scope.get("method") not in {"POST", "PUT"}:
             return await self.app(scope, receive, send)
         path = scope["path"].rstrip("/")
         project = STUDIO_PROJECT.fullmatch(path)
@@ -20,6 +20,10 @@ class UploadBodyLimit:
             limit = self.settings.studio_upload_mib * 1024 * 1024 + 64 * 1024
         elif path == "/api/studio/projects/inputs":
             limit = self.settings.studio_upload_mib * 1024 * 1024
+        elif path == "/api/games/document":
+            limit = 10 * 1024 * 1024 + 64 * 1024
+        elif path in {"/api/games/publish", "/api/games/improve", "/api/games/drafts"} or path.startswith("/api/games/drafts/"):
+            limit = 96 * 1024
         elif path == "/api/projects":
             limit = self.settings.trailer_upload_mib * 1024 * 1024
         else:

@@ -31,12 +31,15 @@ def test_timing_report_separates_queue_and_execution(tmp_path):
     (project / "generation-attempts.jsonl").write_text('{"status":"complete","total_seconds":12}\n')
     (project / "model-timing.jsonl").write_text(
         '{"stage":"plan","cached":false,"queue_seconds":2,"provider_queue_seconds":3,"elapsed_seconds":9}\n'
-        '{"stage":"plan","cached":true,"elapsed_seconds":0}\n')
+        '{"stage":"plan","cached":true,"elapsed_seconds":0}\n'
+        '{"stage":"claim_review","error":"AntigravityError","category":"timeout","elapsed_seconds":60}\n')
     (project / "output").mkdir()
     (project / "output/export-timing.jsonl").write_text('{"queue_seconds":45,"encode_seconds":7,"qa_seconds":2}\n')
     report = timing_report(tmp_path)
     assert report["completed_attempts"] == 1
-    assert report["seconds"]["plan:queue"] == {"count": 1, "median": 5.0, "p95": 5.0}
+    assert report["seconds"]["plan:queue"] == {"count": 1, "median": 5.0, "p95": 5.0, "total": 5.0}
+    assert report["model_outcomes"]["plan"] == {"cached": 1, "completed": 1}
+    assert report["model_outcomes"]["claim_review"] == {"timeout": 1}
     assert report["seconds"]["plan:execution"]["median"] == 4.0
     assert report["seconds"]["export:queue"]["median"] == 45.0
     assert report["seconds"]["export:encode"]["p95"] == 7.0

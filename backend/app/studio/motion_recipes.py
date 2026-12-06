@@ -27,6 +27,8 @@ class VectorLayer(BaseModel):
 
 class MotionRecipe(BaseModel):
     layers: list[VectorLayer] = Field(min_length=3, max_length=16)
+    fast: bool = False
+    framing: float = Field(default=1, ge=.85, le=1.18)
 
 
 def match_cut_offsets(previous: MotionRecipe | None, current: MotionRecipe) -> dict[int, tuple[float, float]]:
@@ -54,13 +56,21 @@ def recipe_body(recipe: MotionRecipe, previous: MotionRecipe | None = None) -> s
     offsets = match_cut_offsets(previous, recipe)
     layers = inline_script_json([{**layer.model_dump(), "entry": offsets.get(index, (0, 0))}
                                 for index, layer in enumerate(recipe.layers)])
+    clock = ("clamp((localT - layer.delay * Math.min(duration * .45, 1.4)) / Math.min(.65, duration * .55), 0, 1)"
+             if recipe.fast else "clamp((u - layer.delay) / Math.max(0.15, 0.76 - layer.delay), 0, 1)")
+    framing = f"{recipe.framing} * (1 + .028 * u)" if recipe.fast else str(recipe.framing)
     return f"""
 const layers = {layers};
 const u = clamp(localT / duration, 0, 1);
 const area = {{ left: 84, top: 375, width: 912, height: 1045 }};
 const labels = [];
+ctx.save();
+const framing = {framing};
+ctx.translate(540, 897.5);
+ctx.scale(framing, framing);
+ctx.translate(-540, -897.5);
 for (const layer of layers) {{
-  const progress = clamp((u - layer.delay) / Math.max(0.15, 0.76 - layer.delay), 0, 1);
+  const progress = {clock};
   const eased = easeInOutCubic(progress);
   const width = area.width * layer.width;
   const height = area.height * layer.height;
@@ -168,6 +178,7 @@ for (const label of labels) {{
     break;
   }}
 }}
+ctx.restore();
 ctx.restore();
 """
 

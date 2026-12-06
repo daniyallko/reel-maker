@@ -36,6 +36,7 @@ def health():
 
 
 @router.get("/ready")
+@router.get("/reels/ready")
 async def readiness():
     from fastapi.responses import JSONResponse
     from playwright.async_api import async_playwright

@@ -6,7 +6,7 @@ import pytest
 
 from app.config import Settings
 from app.studio.antigravity import AntigravityProvider
-from app.studio.direction import DirectedOutline, EnhancedBrief, ResearchIntent
+from app.studio.direction import CompactOutline, EnhancedBrief, ResearchIntent
 from app.studio.jobs import StudioJobManager
 from app.studio.research import ResearchLookup
 from app.studio.schemas import SourceCitation
@@ -56,7 +56,7 @@ async def test_document_enhances_brief_but_does_not_enter_search_planning(tmp_pa
             assert PUBLIC_BRIEF in prompt and DOCUMENT_FACT not in prompt and ENHANCED not in prompt
             assert "## reel-research" in prompt
             return json.dumps({"queries": ["tree ring formation forestry"]})
-        assert stage == "plan" and schema is DirectedOutline
+        assert stage == "plan" and schema is CompactOutline
         assert ENHANCED in prompt and DOCUMENT_FACT in prompt
         assert "## reel-story" in prompt and "## reel-motion" in prompt and "## reel-voice-score" in prompt
         assert "Forest source" in prompt and "Trees add wood as they grow." in prompt

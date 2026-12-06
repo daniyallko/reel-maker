@@ -11,6 +11,7 @@ from fastapi.staticfiles import StaticFiles
 
 from app.api import router, settings
 from app.admission import UploadBodyLimit
+from app.games import router as game_router, run_game_revisions
 from app.project_access import DASHBOARD_ASSERTION, EDITOR_IMAGE, PUBLIC_MEDIA, STUDIO_PROJECT, DashboardIdentity, ProjectAccess
 from app.studio.api import exports as studio_exports, manager as studio_manager, router as studio_router
 from app.studio.api import scene_revisions
@@ -19,7 +20,7 @@ from app.studio.cleanup import run_storage_cleanup
 
 @asynccontextmanager
 async def lifespan(_app):
-    workers = []
+    workers = [asyncio.create_task(run_game_revisions())]
     if settings.studio_recover_on_startup:
         workers.append(asyncio.create_task(studio_manager.recover_pending()))
     if studio_exports.inline:
@@ -85,6 +86,12 @@ async def verify_deployed_origin(request: Request, call_next):
         quota = None
         if request.method == "POST" and path in {"/api/projects", "/api/studio/projects"}:
             quota = ("generation", settings.generation_limit_hourly, 3600)
+        elif request.method == "POST" and path == "/api/games/improve":
+            quota = ("generation", settings.generation_limit_hourly, 3600)
+        elif (request.method == "POST" and path in {"/api/games/document", "/api/games/publish", "/api/games/drafts"}) or (
+            request.method == "PUT" and path.startswith("/api/games/drafts/")
+        ):
+            quota = ("game-write", 30, 3600)
         if route:
             studio, project_id, action = route.groups()
             is_create = request.method == "POST" and action is None and project_id in (
@@ -143,6 +150,7 @@ app.add_middleware(
 app.add_middleware(UploadBodyLimit, settings=settings)
 app.include_router(router)
 app.include_router(studio_router)
+app.include_router(game_router)
 class ProjectMedia(StaticFiles):
     async def get_response(self, path, scope):
         if path.replace("\\", "/").split("/", 1)[0] == ".studio-state":

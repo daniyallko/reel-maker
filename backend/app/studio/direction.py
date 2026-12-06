@@ -103,20 +103,47 @@ class DirectedPlan(DirectedOutline):
     shots: list[DirectedShot] = Field(min_length=4, max_length=16)
 
 
-class DirectedRecipe(BaseModel):
+class CompactShot(BaseModel):
+    headline: str = Field(min_length=1, max_length=42)
+    narration: str = Field(max_length=180)
+    action: str = Field(min_length=1, max_length=220)
+    claim_type: Literal["factual", "creative"]
+    source_refs: list[int] = Field(default_factory=list, max_length=3)
+    evidence_quotes: list[str] = Field(default_factory=list, max_length=2)
+    camera: Literal["wide", "macro", "comparison", "cutaway", "tracking"] = "wide"
+    tone: Literal["neutral", "curious", "measured", "building", "reflective"] = "neutral"
+    subject_id: str = Field(default="", max_length=40)
+    beat_id: str = Field(default="", max_length=40)
+    proof: bool = False
+
+
+class CompactOutline(BaseModel):
+    title: str = Field(min_length=1, max_length=120)
+    accent: str = Field(default="#e09f3e", pattern=r"^#[0-9a-fA-F]{6}$")
+    shots: list[CompactShot] = Field(min_length=4, max_length=16)
+
+
+class ShotEvidencePatch(BaseModel):
     shot_id: str
-    motion_recipe: MotionRecipe | None = None
-    spatial_recipe: SpatialRecipe | None = None
-
-    @model_validator(mode="after")
-    def one_recipe(self):
-        if (self.motion_recipe is None) == (self.spatial_recipe is None):
-            raise ValueError("Each directed shot needs exactly one visual recipe.")
-        return self
+    headline: str | None = Field(default=None, min_length=1, max_length=42)
+    narration: str | None = Field(default=None, min_length=1, max_length=180)
+    source_refs: list[int] | None = Field(default=None, max_length=3)
+    evidence_quotes: list[str] | None = Field(default=None, max_length=2)
 
 
-class DirectedRecipeBatch(BaseModel):
-    shots: list[DirectedRecipe] = Field(min_length=1, max_length=4)
+class StoryboardPatch(BaseModel):
+    title: str | None = Field(default=None, min_length=1, max_length=120)
+    shots: list[ShotEvidencePatch] = Field(default_factory=list, max_length=16)
+
+
+class CitationRepair(BaseModel):
+    shot_id: str
+    source_refs: list[int] = Field(min_length=1, max_length=3)
+    quote: str = Field(min_length=8, max_length=360)
+
+
+class CitationRepairs(BaseModel):
+    citations: list[CitationRepair] = Field(min_length=1, max_length=16)
 
 
 class ShotDefect(BaseModel):

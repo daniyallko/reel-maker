@@ -2,8 +2,10 @@
 import math
 import re
 import wave
+from typing import Literal
 
 import numpy as np
+from pydantic import BaseModel
 
 from app.studio.renderer import caption_cues
 from app.studio.schemas import SourceCitation
@@ -44,29 +46,59 @@ def _quantities(text):
     return {re.sub(r"[\s,]", "", value.lower()) for value in _QUANTITY.findall(text)}
 
 
-def check_support(shot, passages, creative_index, strict):
+_EDITORIAL_PREFIX = re.compile(r"^\s*(?:step|stage|part|phase)\s+[1-9]\d?\s*[:.–—-]\s+", re.I)
+
+
+def claim_quantities(text, field):
+    if field in {"title", "headline", "graphic"}:
+        text = _EDITORIAL_PREFIX.sub("", text, count=1)
+    return _quantities(text)
+
+
+class EvidenceFinding(BaseModel):
+    shot_id: str
+    field: Literal["title", "headline", "narration", "graphic", "evidence"]
+    value: str
+    source_indices: list[int]
+    reason: str
+
+
+class EvidenceValidationError(ValueError):
+    def __init__(self, findings):
+        self.findings = findings
+        super().__init__(". ".join(f"{item.shot_id} {item.field}: {item.reason}" for item in findings[:4]))
+
+
+def check_support(shot, passages, creative_index, strict, *, shot_id="shot", labels=()):
     refs = shot.get("source_refs") or []
     kind = shot.get("claim_type", "factual")
+    def finding(field, value, reason):
+        return EvidenceFinding(shot_id=shot_id, field=field, value=value,
+                               source_indices=[ref for ref in refs if type(ref) is int], reason=reason)
+
     if kind not in {"creative", "factual"}:
         raise ValueError("Label each shot factual or creative.")
     if any(type(ref) is not int or not 0 <= ref < creative_index for ref in refs):
-        raise ValueError("Use only source indexes supplied with the brief.")
-    if kind == "creative":
-        if _quantities(shot["headline"] + " " + shot["narration"]):
-            raise ValueError("Quantities on screen or in speech require factual evidence.")
-        return refs or [creative_index]
-    if not refs:
-        raise ValueError("Factual shots require a supporting passage.")
+        raise EvidenceValidationError([finding("evidence", "", "Use only source indexes supplied with the brief")])
+    if kind == "factual" and not refs:
+        raise EvidenceValidationError([finding("evidence", "", "Factual shots require a supporting passage")])
     evidence = " ".join(passages[ref].claim for ref in refs)
-    unsupported = _quantities(f"{shot['headline']} {shot['narration']}") - _quantities(evidence)
-    if unsupported:
-        raise ValueError(f"Quantities lack support in the cited passages: {', '.join(sorted(unsupported))}")
+    supported = _quantities(evidence) if kind == "factual" else set()
+    problems = []
+    for field, value in [("headline", shot["headline"]), ("narration", shot["narration"]), *(("graphic", label) for label in labels)]:
+        unsupported = claim_quantities(value, field) - supported
+        if unsupported:
+            problems.append(finding(field, value, f"Quantities lack support in the cited passages: {', '.join(sorted(unsupported))}"))
+    if problems:
+        raise EvidenceValidationError(problems)
+    if kind == "creative":
+        return refs or [creative_index]
     quotes = shot.get("evidence_quotes")
     if strict and (not isinstance(quotes, list) or not quotes or any(
         not isinstance(quote, str) or len(quote.strip()) < 8 or " ".join(quote.split()).casefold() not in evidence.casefold()
         for quote in quotes
     )):
-        raise ValueError("Factual shots in strict mode require a verbatim supporting quote of at least eight characters.")
+        raise EvidenceValidationError([finding("evidence", "", "Factual shots in strict mode require a verbatim supporting quote of at least eight characters")])
     return refs
 
 

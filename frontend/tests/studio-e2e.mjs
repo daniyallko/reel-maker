@@ -10,7 +10,7 @@ const errors = [];
 try {
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
   page.on("pageerror", (error) => errors.push(error.message));
-  await page.goto(base, { waitUntil: "networkidle" });
+  await page.goto(new URL("/reels/", base).href, { waitUntil: "networkidle" });
   await page.getByLabel("Story, link, or description").waitFor({ timeout: 15000 });
   await page.getByRole("heading", { name: "Your story. Cut like a film." }).waitFor();
   await page.getByLabel("Story, link, or description").fill("https://example.com");

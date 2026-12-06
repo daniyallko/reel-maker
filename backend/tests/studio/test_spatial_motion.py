@@ -14,6 +14,7 @@ from app.studio.shot_plan import (
     save_shot_plan,
 )
 from app.studio.spatial import SpatialObject, SpatialPose, SpatialRecipe, SpatialView
+from app.studio.vision import capture_keyframes
 from app.studio.voice_direction import synthesize_directed_voice
 from tests.studio.directed_fixtures import directed_storyboard
 
@@ -59,6 +60,11 @@ async def test_spatial_take_seeks_backwards_and_keeps_geometry_when_reframed(tmp
         await page.evaluate("window.seekTo(0)")
         assert await stage.screenshot() == first
         await browser.close()
+
+    angles = {}
+    middle = board.scenes[0].end / 2
+    await capture_keyframes(html, tmp_path, [0, middle, 11], validate_clock=True, wheel_samples=angles)
+    assert angles == {0: 0, middle: 110}
 
 
 def test_voice_mood_changes_local_pacing_and_adds_timed_phrase_breaks():

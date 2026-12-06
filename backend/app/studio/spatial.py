@@ -1,5 +1,5 @@
 """Compile bounded scene geometry to seekable, self-contained CSS 3D."""
-from typing import Literal
+from typing import Annotated, Literal
 
 from bs4 import BeautifulSoup
 from pydantic import BaseModel, Field, model_validator
@@ -17,15 +17,24 @@ class SpatialPose(BaseModel):
     scale: float = Field(default=1, ge=0.1, le=2)
 
 
+ScreenCoordinate = Annotated[float, Field(ge=-480, le=480)]
+
+
+class SpatialRibbonPath(BaseModel):
+    opening: tuple[ScreenCoordinate, ScreenCoordinate, ScreenCoordinate, ScreenCoordinate]
+    closing: tuple[ScreenCoordinate, ScreenCoordinate, ScreenCoordinate, ScreenCoordinate]
+
+
 class SpatialObject(BaseModel):
     shape: Literal["box", "cylinder", "wheel"]
     width: int = Field(ge=12, le=690)
     height: int = Field(ge=12, le=690)
     depth: int = Field(ge=4, le=450)
-    color: Literal["accent", "ink", "muted", "surface"] = "accent"
+    color: Literal["accent", "ink", "muted", "surface", "cool", "brass"] = "accent"
     material: Literal["metal", "matte", "emissive"] = "matte"
     pose: SpatialPose = Field(default_factory=SpatialPose)
     end_pose: SpatialPose | None = None
+    ribbon_path: SpatialRibbonPath | None = None
     start: float = Field(default=0, ge=0, le=0.9)
     end: float = Field(default=1, gt=0, le=1)
     start_event: str = Field(default="", max_length=40)
@@ -42,9 +51,9 @@ class SpatialObject(BaseModel):
 class SpatialView(BaseModel):
     pitch: float = Field(default=10, ge=-34, le=34)
     yaw: float = Field(default=-16, ge=-50, le=50)
-    zoom: float = Field(default=1, ge=0.64, le=1.48)
+    zoom: float = Field(default=1, ge=0.64, le=3.2)
     x: float = Field(default=0, ge=-230, le=230)
-    y: float = Field(default=0, ge=-250, le=250)
+    y: float = Field(default=0, ge=-250, le=470)
 
 
 class SpatialSignal(BaseModel):
@@ -67,6 +76,8 @@ class SpatialRecipe(BaseModel):
     ending: SpatialView = Field(default_factory=SpatialView)
     signals: list[SpatialSignal] = Field(default_factory=list, max_length=2)
     camera_frames: int | None = Field(default=None, ge=4, le=450)
+    light_sweep: bool = False
+    lighting: Literal["neutral", "shadow", "worklight"] = "neutral"
 
     @model_validator(mode="after")
     def visible_motion(self):
@@ -100,6 +111,10 @@ CSS = """
 #reel-spatial [data-spatial-world], #reel-spatial .sp-object { position: absolute; left: 50%; top: 50%;
   width: 0; height: 0; transform-style: preserve-3d; }
 #reel-spatial .sp-face { position: absolute; box-sizing: border-box; backface-visibility: hidden; }
+#reel-spatial[data-light-sweep]::after { content: ''; position: absolute; inset: 0; pointer-events: none;
+  background: linear-gradient(118deg, transparent 38%, #ffe8b24d 48%, #fff4d779 50%, #ffe8b24d 52%, transparent 62%);
+  mask-image: radial-gradient(ellipse 75% 57% at center, #000 42%, transparent 96%);
+  transform: translateX(var(--beam-offset, -100%)); mix-blend-mode: screen; }
 #reel-spatial [data-spatial-signals] { position: absolute; inset: auto 85px 39px; display: flex; gap: 60px; }
 #reel-spatial .sp-signal { flex: 1; color: var(--signal-label); font: 600 30px system-ui,sans-serif; }
 #reel-spatial .sp-track { height: 5px; margin-top: 15px; background: var(--signal-track); }
@@ -149,6 +164,7 @@ function surface(color, light, material) {
 function solid(spec, colors) {
   const obj = document.createElement('div');
   obj.className = 'sp-object';
+  obj.dataset.spatialShape = spec.shape;
   const w = spec.width, h = spec.height, d = spec.depth;
   const c = colors[spec.color];
   const finish = (light) => surface(c, light, spec.material);
@@ -172,6 +188,7 @@ function solid(spec, colors) {
     }
     const cap = spec.shape === 'wheel' ?
       `radial-gradient(circle closest-side, ${shade(c,.48)} 0 9%, ${shade(c,-.66)} 10% 16%, transparent 17% 70%, ${shade(c,.31)} 71% 74%, ${shade(c,-.23)} 75% 91%, ${shade(c,.10)} 92%),
+       conic-gradient(${shade(c,.77)} 0 8deg, transparent 8deg),
        repeating-conic-gradient(from -3deg, ${shade(c,.32)} 0 8deg, ${shade(c,-.50)} 8deg 51deg, ${shade(c,-.25)} 51deg 60deg)` :
       `radial-gradient(circle at 36% 24%, ${shade(c,.27)}, ${c} 57%, ${shade(c,-.27)})`;
     face(obj, w, w, `translateZ(${d / 2}px)`, cap, true);
@@ -206,10 +223,13 @@ window.seekTo = (time) => {
     world.append(...meshes);
     signals.replaceChildren();
     levels = shot?.recipe?.signals.map(signal) || [];
-    lens.style.filter = shot?.filter || '';
+    const light = {shadow: 'brightness(.54)', worklight: 'brightness(1.12)'}[shot?.recipe?.lighting];
+    lens.style.filter = [shot?.filter, light].filter(Boolean).join(' ');
+    stage.toggleAttribute('data-light-sweep', !!shot?.recipe?.light_sweep);
   }
   if (!shot?.recipe) return out;
   const progress = unit((time - shot.start) / (shot.end - shot.start));
+  if (shot.recipe.light_sweep) stage.style.setProperty('--beam-offset', `${mix(-72, 72, progress)}%`);
   const cameraSpan = shot.recipe.camera_frames ? shot.recipe.camera_frames / ((shot.end - shot.start) * 30) : 1;
   const v = ease(progress / cameraSpan, 'smooth');
   const { opening, ending, objects } = shot.recipe;
@@ -218,6 +238,7 @@ window.seekTo = (time) => {
   const e = ease(progress, cam.easing);
   const key = (k) => mix(cam.opening[k], cam.ending[k], e);
   const zoom = view('zoom') * key('zoom');
+  lens.style.perspective = zoom >= 2 ? '4250px' : '';
   const x = view('x') + key('pan_x') * 1080 + (.5 - key('focus_x')) * 1080 * (zoom - 1);
   const y = view('y') + key('pan_y') * 1920 + (.5 - key('focus_y')) * 1920 * (zoom - 1);
   world.style.transform = `translate3d(${x}px,${y}px,0) scale(${zoom}) rotateX(${view('pitch')}deg) rotateY(${view('yaw')}deg)`;
@@ -226,8 +247,15 @@ window.seekTo = (time) => {
     const end = shot.events[item.end_event] ?? item.end;
     const u = ease((progress - start) / Math.max(.001, end - start), item.easing);
     const p = (k) => mix(item.pose[k], (item.end_pose || item.pose)[k], u);
-    meshes[i].style.transform = `translate3d(${p('x')}px,${p('y')}px,${p('z')}px)
-      rotateX(${p('pitch')}deg) rotateY(${p('yaw')}deg) rotateZ(${p('roll')}deg) scale(${p('scale')})`;
+    if (item.ribbon_path) {
+      const [x1, y1, x2, y2] = item.ribbon_path.opening.map((value, j) => mix(value, item.ribbon_path.closing[j], u));
+      const dx = x2 - x1, dy = y2 - y1;
+      meshes[i].style.transform = `translate3d(${(x1+x2)/2}px,${(y1+y2)/2}px,${p('z')}px)
+        rotateZ(${Math.atan2(dy, dx)}rad) scaleX(${(Math.hypot(dx, dy)+9)/item.width})`;
+    } else {
+      meshes[i].style.transform = `translate3d(${p('x')}px,${p('y')}px,${p('z')}px)
+        rotateX(${p('pitch')}deg) rotateY(${p('yaw')}deg) rotateZ(${p('roll')}deg) scale(${p('scale')})`;
+    }
   }
   for (const [i, item] of shot.recipe.signals.entries()) {
     const u = ease(progress, item.easing);
@@ -266,6 +294,7 @@ def inject_spatial_stage(html: str, shots: list[dict], palette: dict[str, str]) 
     style.string = CSS
     (soup.head or soup).append(style)
     runtime = soup.new_tag("script", attrs={"data-spatial-runtime": ""})
-    runtime.string = SCRIPT.replace("SHOT_DATA", inline_script_json(shots)).replace("PALETTE_DATA", inline_script_json(palette))
+    colors = {"cool": "#3981db", "brass": "#b88a43", **palette}
+    runtime.string = SCRIPT.replace("SHOT_DATA", inline_script_json(shots)).replace("PALETTE_DATA", inline_script_json(colors))
     (soup.body or soup).append(runtime)
     return str(soup)

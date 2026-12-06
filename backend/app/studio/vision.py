@@ -127,10 +127,14 @@ def build_contact_sheet(frames, path, columns=3):
     return path
 
 
-def review_sheets(directory, times):
-    frames = [directory / f"frame-{index:02d}-{timestamp:.3f}.png" for index, timestamp in enumerate(times)]
-    return tuple(build_contact_sheet(frames[start:start + 9], directory / f"review-{start // 9}.png")
-                 for start in range(0, len(frames), 9))
+def review_sheets(directory, times, selected_times=None, *, frames_per_sheet=9):
+    selected = set(selected_times) if selected_times is not None else set(times)
+    frames = [directory / f"frame-{index:02d}-{timestamp:.3f}.png" for index, timestamp in enumerate(times)
+              if timestamp in selected]
+    columns = 4 if frames_per_sheet > 9 else 3
+    return tuple(build_contact_sheet(frames[start:start + frames_per_sheet],
+                                     directory / f"review-{start // frames_per_sheet}.png", columns=columns)
+                 for start in range(0, len(frames), frames_per_sheet))
 
 
 def motion_diagnostics(board: Storyboard, directory: Path, times: list[float]) -> list[dict]:
@@ -151,7 +155,8 @@ def motion_diagnostics(board: Storyboard, directory: Path, times: list[float]) -
     return report
 
 
-async def capture_keyframes(html: str, project_dir: Path, times: list[float], validate_clock: bool = False) -> Path:
+async def capture_keyframes(html: str, project_dir: Path, times: list[float], validate_clock: bool = False,
+                            wheel_samples: dict[float, int] | None = None) -> Path:
     audit_dir = project_dir / "audit"
     audit_dir.mkdir(parents=True, exist_ok=True)
     frames: list[Path] = []
@@ -173,6 +178,15 @@ async def capture_keyframes(html: str, project_dir: Path, times: list[float], va
                 path = audit_dir / f"frame-{index:02d}-{timestamp:.3f}.png"
                 await page.screenshot(path=str(path))
                 frames.append(path)
+                if wheel_samples is not None:
+                    angle = await page.evaluate("""() => {
+                        const wheel = document.querySelector('#reel-spatial [data-spatial-shape="wheel"]');
+                        if (!wheel) return null;
+                        const matrix = new DOMMatrix(getComputedStyle(wheel).transform);
+                        return Math.round((Math.atan2(matrix.m12, matrix.m11) * 180 / Math.PI + 360) % 360);
+                    }""")
+                    if angle is not None:
+                        wheel_samples[timestamp] = angle % 360
             if validate_clock and times:
                 await page.evaluate("time => window.seekTo(time)", times[0])
                 if frames[0].read_bytes() != await page.screenshot():

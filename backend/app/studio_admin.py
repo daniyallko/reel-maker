@@ -5,7 +5,7 @@ import json
 import shutil
 import sqlite3
 import tempfile
-from collections import defaultdict
+from collections import Counter, defaultdict
 from contextlib import closing
 from math import ceil
 from pathlib import Path
@@ -68,6 +68,7 @@ def expired_stills(root: Path, days: int, apply: bool) -> int:
 
 def timing_report(root: Path) -> dict:
     durations = defaultdict(list)
+    outcomes = defaultdict(Counter)
     completed = failed = 0
     for path in root.glob("*/generation-attempts.jsonl"):
         for line in path.read_text(encoding="utf-8").splitlines():
@@ -86,7 +87,17 @@ def timing_report(root: Path) -> dict:
                 row = json.loads(line)
             except ValueError:
                 continue
+            stage = row.get("stage")
+            if not stage:
+                continue
+            if row.get("error") or row.get("validation_error"):
+                outcomes[stage][row.get("category") or ("validation" if row.get("validation_error") else "error")] += 1
+                if isinstance(row.get("elapsed_seconds"), (int, float)):
+                    durations[f"{stage}:failed"].append(row["elapsed_seconds"])
+            elif row.get("cached") is True:
+                outcomes[stage]["cached"] += 1
             if row.get("cached") is False:
+                outcomes[stage]["completed"] += 1
                 wait = row.get("queue_seconds", 0) + row.get("provider_queue_seconds", 0)
                 durations[f"{row['stage']}:queue"].append(float(wait))
                 durations[f"{row['stage']}:execution"].append(max(0, float(row["elapsed_seconds"]) - wait))
@@ -100,8 +111,10 @@ def timing_report(root: Path) -> dict:
                 seconds = row.get(f"{stage}_seconds")
                 if isinstance(seconds, (float, int)) and seconds >= 0:
                     durations[f"export:{stage}"].append(seconds)
-    return {"completed_attempts": completed, "failed_attempts": failed, "seconds": {
+    return {"completed_attempts": completed, "failed_attempts": failed,
+            "model_outcomes": {stage: dict(counts) for stage, counts in sorted(outcomes.items())}, "seconds": {
         stage: {"count": len(values), "median": round(median(values), 2),
+                "total": round(sum(values), 2),
                 "p95": round(sorted(values)[ceil(len(values) * .95) - 1], 2)}
         for stage, values in sorted(durations.items())
     }}

@@ -13,17 +13,19 @@ from playwright.async_api import Error as BrowserError
 from app.studio.audio import NarrationOverrun, produce_audio
 from app.studio.antigravity import AntigravityError, AntigravityProvider
 from app.studio.cinematic import inline_script_json
-from app.studio.claim_review import ClaimReviewBatch, claim_prompt, collect_claims, confirm_claims
-from app.studio.direction import DirectedOutline, DirectedPlan, DirectedRecipeBatch, DirectedReview, EnhancedBrief, ResearchIntent
+from app.studio.claim_review import ClaimReviewBatch, ClaimVerificationError, claim_prompt, collect_claims, confirm_claims
+from app.studio.direction import CompactOutline, DirectedPlan, DirectedReview, EnhancedBrief, ResearchIntent
 from app.studio.motion_recipes import MotionRecipe, RECIPE_PROMPT, recipe_body
+from app.studio.native_motion import compile_story_motion
 from app.studio.html_reel import prepare_reel
-from app.studio.reel_accuracy import check_support, evidence_passages, render_cues
+from app.studio.reel_accuracy import EvidenceValidationError, check_support, evidence_passages, render_cues
 from app.studio.reel_timeline import _atomic_file, artifact_key
 from app.studio.reel_skills import skilled_prompt
 from app.studio.research import lookup_research
 from app.studio.schemas import SourceCitation, Storyboard, StoryScene, StudioAsset
 from app.studio.shot_plan import build_shot_plan_from_storyboard, compile_shot_plan_html, save_shot_plan
 from app.studio.spatial import SPATIAL_PROMPT, SpatialRecipe
+from app.studio.storyboard_retry import expand_outline, resolve_storyboard, select_passages
 from app.studio.terminal import terminal_event
 from app.studio.timeline import ShotWindow, align_audio_timeline, allocate_directed_frames
 from app.studio.timebase import DIRECTED_TARGET_FRAMES, FPS
@@ -193,7 +195,7 @@ async def make_film(settings, directory, brief, emit, style="deep_dive", citatio
     slots = asyncio.Semaphore(4)
     enhanced_brief = None
     web_sources = []
-    async def generate(prompt, picture=None, max_tokens=12000, pictures=(), stage="plan", cache=True, schema=None,
+    async def generate(prompt, picture=None, pictures=(), stage="plan", cache=True, schema=None,
                        validate=None, defer_cache=False):
         pictures = (picture,) if picture else pictures
         prompt = skilled_prompt(stage, prompt)
@@ -220,7 +222,12 @@ async def make_film(settings, directory, brief, emit, style="deep_dive", citatio
                 except Exception as error:
                     with (directory / "model-timing.jsonl").open("a", encoding="utf-8") as log:
                         log.write(json.dumps({"stage": stage, "elapsed_seconds": round(time.monotonic() - started, 3),
-                                              "error": type(error).__name__}) + "\n")
+                                              "error": type(error).__name__,
+                                              "category": getattr(error, "category", None)}) + "\n")
+                    if isinstance(error, AntigravityError) and error.category == "timeout":
+                        label = {"plan": "storyboard planning", "plan_patch": "targeted storyboard repair"}.get(
+                            stage, stage.replace("_", " "))
+                        raise AntigravityError("timeout", f"Antigravity timed out during {label}. Resume to reuse saved work.") from error
                     raise
             try:
                 result = validate(response) if validate else response
@@ -265,6 +272,7 @@ async def make_film(settings, directory, brief, emit, style="deep_dive", citatio
     public_topic = search_description.strip()
     if not public_topic and source_url and source_url.startswith(("http://", "https://")):
         public_topic = next((source.title for source in citations if source.url == source_url), urlsplit(source_url).hostname or "")
+    queries = []
     if public_topic and search_public:
         await emit("researcher", "Planning public sources from your description.", 15)
         research = ResearchIntent.model_validate_json(await generate(
@@ -279,7 +287,7 @@ async def make_film(settings, directory, brief, emit, style="deep_dive", citatio
         if queries:
             await emit("researcher", "Searching the web for supporting sources.", 17)
             research_path = directory.parent / ".studio-state" / directory.name / f"research-{artifact_key(queries)}.json"
-            if research_path.is_file() and time.time() - research_path.stat().st_mtime < 86400:
+            if research_path.is_file():
                 web_sources = [SourceCitation.model_validate(value) for value in json.loads(research_path.read_text())]
             if not web_sources:
                 research_result = await lookup_research(source_url or "", queries, provider=api, directory=directory)
@@ -289,226 +297,226 @@ async def make_film(settings, directory, brief, emit, style="deep_dive", citatio
                     payload = [{**source.model_dump(), "content": source.content} for source in web_sources]
                     _atomic_file(research_path, lambda path: path.write_text(json.dumps(payload), encoding="utf-8"))
                 elif research_result.status == "unavailable":
-                    await emit("researcher", "Public search was unavailable. Continuing with supplied evidence.", 19)
+                    await emit("researcher", "Public search was unavailable. Checking the submitted sources.", 19)
                 else:
                     await emit("researcher", "Public search returned no usable sources.", 19)
             if web_sources:
                 await emit("researcher", f"Found {len(web_sources)} web sources for the storyboard.", 19)
     elif not search_public:
         await emit("researcher", "Public search is off for this reel.", 19)
-    passages = evidence_passages(citations)
+    evidence_sources = []
+    topic_only = False
+    for citation in citations:
+        text = (citation.content or citation.claim).strip()
+        single_line = not re.search(r"[.!?]\s+|[\r\n]", text)
+        if citation.url == "inline://text" and single_line and (
+            text.endswith("?") or re.match(r"^(?:how|what|why|when|where|who|which)\b", text, re.I)
+        ):
+            topic_only = True
+            continue
+        evidence_sources.append(citation)
+    passages = evidence_passages(evidence_sources)
     if web_sources:
         passages = [*passages[:48], *evidence_passages(web_sources)[:24]]
+    if search_public and topic_only and not passages and quality_mode == "strict":
+        raise ValueError("Public research returned no usable sources for this question. Add a source link or document to ground a strict reel.")
+    if timing_version == 2:
+        passages = select_passages(passages, " ".join([public_topic, enhanced_brief, *queries]))
     citations = [*passages, SourceCitation(url="inline://creative", title="Creative direction", claim="Conceptual illustration.")]
+    fictional_brief = bool(re.search(r"(?<![\w-])(?:fictional|imaginary|imagined|invented)\b", search_description, re.I))
 
-    async def verify_scene_text(scenes, recipes, title=None):
+    async def verify_scene_text(scenes, recipes, title=None, *, spatial=None, state=None):
         checks = []
+        spatial = spatial_recipes if spatial is None else spatial
+        verified = state.verified if state is not None else {}
+        rejected = state.rejected if state is not None else {}
         for index, scene in scenes:
             recipe = recipes.get(index)
             labels = [layer.label for layer in recipe.layers] if recipe else []
-            if spatial := spatial_recipes.get(index):
-                labels.extend(signal.label for signal in spatial.signals)
-            checks.extend(collect_claims(scene, labels, len(passages), title if index == 0 else None))
-        reviewed = await generate(
-            claim_prompt(checks, passages), max_tokens=8000, stage="claim_review", schema=ClaimReviewBatch,
-            validate=lambda response: confirm_claims(checks, passages, ClaimReviewBatch.model_validate_json(response)),
-        )
-        return [scene.model_copy(update={"claims": [claim for claim in reviewed if claim.id.startswith(f"{scene.id}:")]})
-                for _, scene in scenes]
+            if visual := spatial.get(index):
+                labels.extend(signal.label for signal in visual.signals)
+            fictional = fictional_brief and state is not None
+            checks.extend(collect_claims(scene, labels, len(passages), title if index == 0 else None, fictional_scene=fictional))
+        keys = {claim.id: artifact_key(claim.model_dump(exclude_defaults=True)) for claim in checks}
+        pending = [claim for claim in checks if keys[claim.id] not in verified and keys[claim.id] not in rejected]
+
+        def remember(results):
+            for claim in results:
+                verified[keys[claim.id]] = claim
+            if state is not None:
+                state.save(checkpoint)
+
+        size = state.review_batch_size if state is not None else max(1, len(pending))
+        for start in range(0, len(pending), size):
+            batch = pending[start:start + size]
+            if state is not None:
+                await emit("fact_checker", f"Checking claims {start + 1}–{start + len(batch)} of {len(pending)}.", 32)
+            try:
+                reviewed = await generate(
+                    claim_prompt(batch, passages), stage="claim_review", schema=ClaimReviewBatch,
+                    validate=lambda response: confirm_claims(batch, passages, ClaimReviewBatch.model_validate_json(response)),
+                )
+            except ClaimVerificationError as error:
+                if not error.rejected:
+                    raise
+                rejected.update({keys[claim_id]: finding for claim_id, finding in error.rejected.items()})
+                remember(error.verified)
+            except AntigravityError as error:
+                if state is not None and error.category == "timeout" and len(batch) > 1:
+                    state.review_batch_size = max(1, len(batch) // 2)
+                    state.save(checkpoint)
+                    await emit("fact_checker", f"Saved claim checks. Resume will review up to {state.review_batch_size} claims per request.", 32)
+                raise
+            else:
+                remember(reviewed)
+        findings = [rejected[key] for key in keys.values() if key in rejected]
+        if findings:
+            raise EvidenceValidationError(findings)
+        return [scene.model_copy(update={"claims": [verified[keys[claim.id]] for claim in checks
+                                                    if claim.id.startswith(f"{scene.id}:")]}) for _, scene in scenes]
+
+    async def materialize(plan, state=None):
+        shots = plan["shots"]
+        if fictional_brief and state is not None:
+            # Uncited events in an explicitly invented scene go to strict semantic review first.
+            shots = [{**shot, "claim_type": "creative"} if not shot["source_refs"] else shot for shot in shots]
+        claim_verification = "pending"
+        if timing_version == 1 and not 4 <= len(shots) <= 6:
+            raise ValueError("4 to 6 shots required")
+        windows = None
+        if timing_version == 2:
+            beats = {beat["id"]: beat for beat in plan.get("beats", [])}
+            if not beats or len(beats) != len(plan.get("beats", [])) or set(beats) != {s.get("beat_id") for s in shots}:
+                raise ValueError("Every authored beat must have a unique ID and at least one shot.")
+            windows = [
+                ShotWindow(max(s["min_frames"], 1 + max((e["frame"] for e in s.get("events", [])
+                                                      if e.get("frame") is not None), default=-1)),
+                           s["preferred_frames"], s["max_frames"], s["proof_hold_frames"])
+                for s in shots
+            ]
+            lengths = allocate_directed_frames(windows, [0.0] * len(shots))
+            duration = DIRECTED_TARGET_FRAMES / FPS
+            boundaries = [0]
+            for length in lengths:
+                boundaries.append(boundaries[-1] + length)
+            starts = [frame / FPS for frame in boundaries[:-1]]
+            ends = [frame / FPS for frame in boundaries[1:]]
+        else:
+            duration = round(len(shots) * 5.2, 4)
+            starts = [round(i * 5.2, 4) for i in range(len(shots))]
+            ends = [round((i + 1) * 5.2, 4) for i in range(len(shots))]
+        refs = []
+        findings = []
+        for index, shot in enumerate(shots):
+            try:
+                refs.append(check_support(shot, passages, len(passages), quality_mode == "strict", shot_id=f"shot-{index + 1}"))
+            except EvidenceValidationError as error:
+                findings.extend(error.findings)
+        if findings:
+            raise EvidenceValidationError(findings)
+        scenes = [
+            StoryScene(
+                id=f"shot-{i+1}",
+                start=starts[i],
+                end=ends[i],
+                headline=s["headline"],
+                narration=s["narration"],
+                visual_prompt=f"[{s.get('camera', 'medium')}] {s['action']}",
+                source_refs=refs[i],
+                layout="full_bleed",
+                tone=s.get("tone", "neutral"),
+                delivery=s.get("delivery", ""),
+                beat_id=s.get("beat_id", ""),
+                subject_id=s.get("subject_id", ""),
+                transition=s.get("transition", "cut"),
+                transition_frames=s.get("transition_frames") if timing_version == 2 else None,
+            )
+            for i, s in enumerate(shots)
+        ]
+        if timing_version == 1 and any(not 3 <= len(s.narration.split()) <= 16 for s in scenes):
+            raise ValueError("Keep each spoken line within 16 words")
+        art_direction = plan.get("art_direction") or {}
+        recipes = {}
+        spatial_recipes = {}
+        for index, shot in enumerate(shots):
+            if shot.get("spatial_recipe"):
+                spatial = SpatialRecipe.model_validate(shot["spatial_recipe"])
+                labels = [signal.label for signal in spatial.signals]
+                check_support(shot, passages, len(passages), quality_mode == "strict",
+                              shot_id=f"shot-{index + 1}", labels=labels)
+                spatial_recipes[index] = spatial
+                continue
+            try:
+                recipe = MotionRecipe.model_validate(shot.get("motion_recipe"))
+            except ValueError:
+                continue
+            if any(layer.motion != "still" for layer in recipe.layers):
+                labels = [layer.label for layer in recipe.layers]
+                check_support(shot, passages, len(passages), quality_mode == "strict",
+                              shot_id=f"shot-{index + 1}", labels=labels)
+                recipes[index] = recipe
+        if timing_version == 2:
+            native_vectors, native_spatial = compile_story_motion(shots)
+            for index, recipe in native_vectors.items():
+                if index not in spatial_recipes:
+                    recipes.setdefault(index, recipe)
+            for index, recipe in native_spatial.items():
+                if index not in recipes:
+                    spatial_recipes.setdefault(index, recipe)
+            await emit("motion_coder", f"Prepared native motion for {len(scenes)} storyboard shots.", 28)
+        if quality_mode == "strict":
+            await emit("fact_checker", "Checking narration, headlines, and graphics against the cited evidence.", 32)
+            try:
+                scenes = await verify_scene_text(list(enumerate(scenes)), recipes, plan["title"],
+                                                 spatial=spatial_recipes, state=state)
+            except (ValueError, AntigravityError):
+                if settings.studio_claim_review != "observe":
+                    raise
+                await emit("fact_checker", "Claim verification remains pending for this reel.", 33)
+            else:
+                claim_verification = "verified"
+        return plan, shots, windows, duration, scenes, art_direction, recipes, spatial_recipes, claim_verification
 
     await emit("scriptwriter", f"{api.label} is planning the story and visual direction.", 20)
-    prompt = (
-        f"Direct a {'60 second' if timing_version == 2 else '20–32 second'} editorial motion reel. Output ONLY valid JSON with: "
-        "title (string), art_direction ({palette: {bg, surface, ink, accent, muted} as 6-digit hex colors "
-        "tailored specifically to the topic mood — vary dark/light/saturated themes, do NOT default to cream; "
-        "visual_style: short description of the graphic aesthetic; continuity: specify the recurring subject's "
-        "shape, accent, and key proportions so it looks the same across shots}). "
-        + ("Choose 4–16 shots and a story order that fits the evidence. Use 6–9 shots for a focused brief unless the story needs more. "
-           "Keep each beat field and action to one short sentence. Include beats with id, purpose, visible_change, "
-           "proof and source_refs. Link every shot to a beat_id and give recurring subjects a subject_id. "
-           "Set min_frames, preferred_frames and max_frames at 30 fps so the minimums fit inside 1800 frames "
-           "and the maximums can fill 1800. Allow short visual inserts and hold only when there is something to study. "
-           "For selected proofs set proof_hold_frames; use silent_reason for deliberate silent shots. "
-           "Give important word- or frame-synchronized actions an events array: id, frame or zero-based word_index, "
-           "edge, offset_frames, and optional effect or music_gain. Favor a visible event in the first second. Use transition_frames 4–7 for purposeful wipes or whips; "
-           "hard and match cuts are direct. " if timing_version == 2 else "Use 4 to 6 connected shots. ") +
-        "Each shot has: headline (under 32 chars), narration (one complete spoken sentence of 7–13 words), "
-        "action (concrete visible motion and geometry), and camera (e.g. macro_detail, cutaway, wide_system, "
-        "data_comparison, kinetic_flow), claim_type (factual or creative), source_refs (list of zero-based "
-        "indexes from supplied evidence), and evidence_quotes (short verbatim supporting excerpts). "
-        "Use creative only for visibly conceptual or opinion-led shots without factual assertions. "
-        "Direct each spoken beat as neutral, curious, measured, building, or reflective. "
-        "Set delivery to a brief cue tied to the visual event (e.g. crisp on impact or pause before the reveal). "
-        "Use punctuation to mark one audible turn in the thought where needed. Let the energy change "
-        "between the hook, explanation, and payoff so narration and music follow the scene. "
-        "For factual shots, cite evidence passages that directly establish the claim. State quantities and units "
-        "as written in the evidence, and avoid claims that the passages do not support or contradict. "
-        "Give viewers a visible reason to keep watching in the opening, then choose the order that best reveals "
-        "the story. A result, a comparison, a mystery, or a process may drive the edit. Every cut must advance "
-        "the viewer's understanding. Show the outcome the evidence earns. "
-        "For each action describe the visible subject, the state we open on, the one thing that changes "
-        "as the line is spoken, and the state we leave on. Show what the narration says. "
-        "Keep the same subject or object geometry across cuts and vary camera distance only to reveal information. "
-        "Do not use generic icons, floating scenery or backdrops unrelated to the spoken line. "
-        "Describe all visuals as renderable geometry or diagrams. Do not call tools to generate pictures or clips. "
-        "Avoid production directions in speech. Ground factual claims in the supplied evidence where available. "
-        "Use short sentences that sound natural read aloud. "
-        + ("Leave visual recipes empty during the story outline. They are prepared after the outline is accepted. "
-           if timing_version == 2 else SPATIAL_PROMPT + RECIPE_PROMPT) +
-        ("Add speech_style, a brief delivery for each shot, and a score with tempo (55 to 155), instrument "
-         "(pluck, mallet, synth or bass), and one energy level from 0 to 1 per shot. ") +
-        ("Enhanced creative direction:\n" + enhanced_brief + "\nOriginal request:\n" if enhanced_brief else "Brief:\n")
-        + brief[:16000] + "\nEvidence:\n" +
-        json.dumps([{"index": i, "title": source.title, "locator": source.locator, "excerpt": source.claim}
-                    for i, source in enumerate(passages)])
-    )
-    plan_checkpoint = directory.parent / ".studio-state" / directory.name / (
-        f"plan-repair-{artifact_key(prompt, quality_mode, api.label)}.json")
-    first_attempt = 0
-    if plan_checkpoint.is_file():
-        prompt += json.loads(plan_checkpoint.read_text(encoding="utf-8"))
-        first_attempt = 1
-    claim_verification = "pending"
-    for attempt in range(first_attempt, 2):
+    if timing_version == 2:
+        evidence = [{"id": i, "source": source.title[:80], "excerpt": source.claim} for i, source in enumerate(passages)]
+        prompt = (
+            "Direct a one-minute vertical reel. Aim for 6–8 shots. Give each a short headline, a spoken line, and a visible action. "
+            "Keep recurring subjects recognizable. Use silence for an intentional insert and mark shots that need a proof hold. "
+            "Make the opening and payoff visible. For factual shots cite supplied passage IDs and quote a short verbatim excerpt. "
+            "Use evidence for measurements. The brief supplies direction. Use creative for nonfactual scenes. "
+            "Keep the story on the requested subject throughout. Return the typed outline.\n"
+            + json.dumps({"style": style, "brief": (enhanced_brief or brief)[:950], "evidence": evidence},
+                         ensure_ascii=False, separators=(",", ":"))
+        )
+        picture_ids = await asyncio.to_thread(lambda: [hashlib.sha256(path.read_bytes()).hexdigest() for path in reference_images[:2]])
+        key = artifact_key("compact-outline-v1", api.models, settings.antigravity_cli_path,
+                           skilled_prompt("plan", prompt), quality_mode, CompactOutline.model_json_schema(),
+                           [source.model_dump() for source in passages], picture_ids)
+        checkpoint = directory.parent / ".studio-state" / directory.name / f"storyboard-{key}.json"
+
+        async def validate_candidate(state):
+            return await materialize(expand_outline(state.candidate, style), state)
+
+        result = await resolve_storyboard(checkpoint, prompt, reference_images[:2], passages, generate, validate_candidate, emit,
+                                          review_policy="fiction-v2" if fictional_brief else "evidence-v1")
+    else:
+        prompt = (
+            "Direct a 20–32 second editorial motion reel. Use 4 to 6 connected shots with concise factual or creative narration. "
+            "Cite the indexed evidence for factual shots and give a short verbatim supporting excerpt. Each cut must advance "
+            "the story and keep the same subject geometry. Include art direction and a score with one energy per shot. "
+            + SPATIAL_PROMPT + RECIPE_PROMPT + "\n" + json.dumps({"brief": (enhanced_brief or brief)[:2000],
+                "evidence": [{"index": i, "excerpt": source.claim} for i, source in enumerate(passages)]}, ensure_ascii=False)
+        )
+        response, accept_plan = await generate(prompt, pictures=reference_images[:2], schema=DirectedPlan, defer_cache=True)
         try:
-            response, accept_plan = await generate(prompt, max_tokens=12000, pictures=reference_images[:2],
-                                                   schema=DirectedOutline if timing_version == 2 else DirectedPlan,
-                                                   defer_cache=True)
-            plan = json.loads(response)
-            shots = plan["shots"]
-            if timing_version == 1 and not 4 <= len(shots) <= 6:
-                raise ValueError("4 to 6 shots required")
-            windows = None
-            if timing_version == 2:
-                beats = {beat["id"]: beat for beat in plan.get("beats", [])}
-                if not beats or len(beats) != len(plan.get("beats", [])) or set(beats) != {s.get("beat_id") for s in shots}:
-                    raise ValueError("Every authored beat must have a unique ID and at least one shot.")
-                windows = [
-                    ShotWindow(max(s["min_frames"], 1 + max((e["frame"] for e in s.get("events", [])
-                                                          if e.get("frame") is not None), default=-1)),
-                               s["preferred_frames"], s["max_frames"], s["proof_hold_frames"])
-                    for s in shots
-                ]
-                lengths = allocate_directed_frames(windows, [0.0] * len(shots))
-                duration = DIRECTED_TARGET_FRAMES / FPS
-                boundaries = [0]
-                for length in lengths:
-                    boundaries.append(boundaries[-1] + length)
-                starts = [frame / FPS for frame in boundaries[:-1]]
-                ends = [frame / FPS for frame in boundaries[1:]]
-            else:
-                duration = round(len(shots) * 5.2, 4)
-                starts = [round(i * 5.2, 4) for i in range(len(shots))]
-                ends = [round((i + 1) * 5.2, 4) for i in range(len(shots))]
-            scenes = [
-                StoryScene(
-                    id=f"shot-{i+1}",
-                    start=starts[i],
-                    end=ends[i],
-                    headline=s["headline"],
-                    narration=s["narration"],
-                    visual_prompt=f"[{s.get('camera', 'medium')}] {s['action']}",
-                    source_refs=check_support(s, passages, len(passages), quality_mode == "strict"),
-                    layout="full_bleed",
-                    tone=s.get("tone", "neutral"),
-                    delivery=s.get("delivery", ""),
-                    beat_id=s.get("beat_id", ""),
-                    subject_id=s.get("subject_id", ""),
-                    transition=s.get("transition", "cut"),
-                    transition_frames=s.get("transition_frames") if timing_version == 2 else None,
-                )
-                for i, s in enumerate(shots)
-            ]
-            if timing_version == 1 and any(not 3 <= len(s.narration.split()) <= 16 for s in scenes):
-                raise ValueError("Keep each spoken line within 16 words")
-            art_direction = plan.get("art_direction") or {}
-            recipes = {}
-            spatial_recipes = {}
-            for index, shot in enumerate(shots):
-                if shot.get("spatial_recipe"):
-                    spatial = SpatialRecipe.model_validate(shot["spatial_recipe"])
-                    labels = " ".join(signal.label for signal in spatial.signals)
-                    check_support({**shot, "headline": f"{shot['headline']} {labels}"}, passages,
-                                  len(passages), quality_mode == "strict")
-                    spatial_recipes[index] = spatial
-                    continue
-                try:
-                    recipe = MotionRecipe.model_validate(shot.get("motion_recipe"))
-                except ValueError:
-                    continue
-                if any(layer.motion != "still" for layer in recipe.layers):
-                    labels = " ".join(layer.label for layer in recipe.layers)
-                    check_support({**shot, "headline": f"{shot['headline']} {labels}"}, passages,
-                                  len(passages), quality_mode == "strict")
-                    recipes[index] = recipe
-            if timing_version == 2:
-                accept_plan()
-                missing = [i for i in range(len(scenes)) if i not in recipes and i not in spatial_recipes]
-                batch_size = 2
-                for offset in range(0, len(missing), batch_size):
-                    indices = missing[offset:offset + batch_size]
-                    await emit("motion_coder", f"Directing motion for shots {indices[0] + 1}–{indices[-1] + 1}.",
-                               23 + 7 * offset / len(missing))
-                    subject_ids = {scenes[i].subject_id for i in indices if scenes[i].subject_id}
-                    geometry = {}
-                    for i, recipe in sorted(spatial_recipes.items()):
-                        subject = scenes[i].subject_id
-                        if subject in subject_ids and subject not in geometry:
-                            geometry[subject] = [obj.model_dump(include={"shape", "width", "height", "depth", "color", "material", "pose"},
-                                                               exclude_defaults=True) for obj in recipe.objects]
-                    beat_ids = {scenes[i].beat_id for i in indices}
-                    context = {"art_direction": art_direction,
-                               "story": [beat for beat in plan.get("beats", []) if beat["id"] in beat_ids],
-                               "approved_subject_geometry": geometry,
-                               "shots": [{"shot_id": scenes[i].id, "action": shots[i]["action"],
-                                          "subject": scenes[i].subject_id, "events": shots[i].get("events", []),
-                                          "narration": scenes[i].narration} for i in indices]}
-                    expected = {scenes[i].id for i in indices}
-
-                    def validated_recipes(raw):
-                        batch = DirectedRecipeBatch.model_validate_json(raw)
-                        if len(batch.shots) != len(expected) or {item.shot_id for item in batch.shots} != expected:
-                            raise ValueError("Antigravity returned mismatched shot recipes.")
-                        return {item.shot_id: item for item in batch.shots}
-
-                    built = await generate(
-                        "Build only the requested shots as a typed batch. Keep the approved narrative and use "
-                        "the supplied geometry for recurring subjects. Add or remove parts only if the shot shows a design change or cutaway. "
-                        "Use declared event IDs when keying a reveal. Omit fields with default values, and omit the unused recipe type. "
-                        + SPATIAL_PROMPT + RECIPE_PROMPT + "\n" + json.dumps(context, ensure_ascii=False),
-                        stage=f"motion_recipe_batch_{offset // batch_size + 1}", schema=DirectedRecipeBatch,
-                        validate=validated_recipes,
-                    )
-                    for i in indices:
-                        item = built[scenes[i].id]
-                        labels = ([signal.label for signal in item.spatial_recipe.signals] if item.spatial_recipe else
-                                  [layer.label for layer in item.motion_recipe.layers])
-                        check_support({**shots[i], "headline": f"{shots[i]['headline']} {' '.join(labels)}"},
-                                      passages, len(passages), quality_mode == "strict")
-                        if item.spatial_recipe:
-                            spatial_recipes[i] = item.spatial_recipe
-                        else:
-                            recipes[i] = item.motion_recipe
-            if quality_mode == "strict":
-                await emit("fact_checker", "Checking narration, headlines, and graphics against the cited evidence.", 32)
-                try:
-                    scenes = await verify_scene_text(list(enumerate(scenes)), recipes, plan["title"])
-                except (ValueError, AntigravityError):
-                    if settings.studio_claim_review != "observe":
-                        raise
-                    await emit("fact_checker", "Claim verification remains pending for this reel.", 33)
-                else:
-                    claim_verification = "verified"
-            if timing_version != 2:
-                accept_plan()
-            break
-        except (ValueError, TypeError, KeyError) as exc:
-            if attempt:
-                raise
-            await emit("scriptwriter", "Revising the storyboard after validation.", 34)
-            correction = f" Correct the output: {exc}"
-            _atomic_file(plan_checkpoint, lambda path: path.write_text(json.dumps(correction), encoding="utf-8"))
-            prompt += correction
+            result = await materialize(json.loads(response))
+        except (ValueError, KeyError, TypeError) as error:
+            response, accept_plan = await generate(prompt + f"\nFix this issue: {error}", pictures=reference_images[:2],
+                                                   schema=DirectedPlan, defer_cache=True)
+            result = await materialize(json.loads(response))
+        accept_plan()
+    plan, shots, windows, duration, scenes, art_direction, recipes, spatial_recipes, claim_verification = result
     board = Storyboard(title=plan["title"], style=style, voice=voice_name, duration=duration, scenes=scenes,
                        sources=citations, speech_style=plan.get("speech_style", "Conversational documentary"),
                        score=plan.get("score"), score_version=4, directed_motion=True, timing_version=timing_version,
@@ -567,7 +575,7 @@ async def make_film(settings, directory, brief, emit, style="deep_dive", citatio
             words = max(3, int(len(scene.narration.split()) / error.ratio * 0.85))
             line = await generate(
                 f"Rewrite this spoken line in at most {words} words. Preserve meaning, return only the line. "
-                f"Line: {scene.narration}", max_tokens=1600, stage="voice_repair",
+                f"Line: {scene.narration}", stage="voice_repair",
             )
             if not 3 <= len(line.split()) <= words:
                 raise ValueError("The revised narration still exceeds its word budget.")
@@ -637,7 +645,7 @@ async def make_film(settings, directory, brief, emit, style="deep_dive", citatio
                         "defect": extra_note, "continuity": continuity,
                         "recipe": spatial_recipes[index].model_dump(),
                     }),
-                    max_tokens=5200, stage=f"motion_spatial_patch_{index + 1}", schema=SpatialRecipe,
+                    stage=f"motion_spatial_patch_{index + 1}", schema=SpatialRecipe,
                     validate=validate_patch,
                 )
             else:
@@ -695,14 +703,14 @@ async def make_film(settings, directory, brief, emit, style="deep_dive", citatio
                         "Repair the supplied vector recipe for this shot. Keep the established subject, timing, "
                         "and label wording. Change the layers needed to address the defect.\n"
                         + RECIPE_PROMPT + json.dumps(repair_payload, ensure_ascii=False),
-                        max_tokens=4000, stage=f"motion_patch_{index + 1}", schema=MotionRecipe, validate=valid_repair,
+                        stage=f"motion_patch_{index + 1}", schema=MotionRecipe, validate=valid_repair,
                     )
                     recipes[index] = patch
                     body = recipe_body(patch, recipes.get(index - 1))
                 except ValueError:
                     pass
             if body is None:
-                body = await generate(shot_prompt, max_tokens=12000, stage=f"motion_{index + 1}")
+                body = await generate(shot_prompt, stage=f"motion_{index + 1}")
         if not extra_note:
             finished_shots += 1
             await emit("motion_coder", f"Animated {finished_shots} of {len(board.scenes)} shots.",
@@ -721,13 +729,32 @@ async def make_film(settings, directory, brief, emit, style="deep_dive", citatio
 
     shot_bodies = await draw_shots(range(len(board.scenes)))
     times = director_review_times(board, include_cuts=True)
+    turn_samples = {
+        round(scene.start + phase * (scene.end - scene.start), 3)
+        for index, scene in enumerate(board.scenes)
+        if index in spatial_recipes and any(obj.shape == "wheel" and obj.end_pose is not None
+                                            and obj.end_pose.roll != obj.pose.roll for obj in spatial_recipes[index].objects)
+        for phase in (.2, .79)
+    } if timing_version == 2 else set()
+    review_times = director_review_times(board) if timing_version == 1 else sorted({
+        0.0, *(round((scene.start + scene.end) / 2, 3) for scene in board.scenes), *turn_samples,
+    })
+    times = sorted(set(times) | turn_samples)
     visual_verified = False
+    review_unavailable = False
     await emit("vision_director", "Checking motion and scene transitions.", 78)
 
     async def review_sheet(prompt, sheets):
+        if quality_mode == "draft":
+            try:
+                async with asyncio.timeout(60):
+                    return json.loads(await generate(prompt, pictures=sheets, stage="visual_review", schema=DirectedReview))
+            except (TimeoutError, AntigravityError, ValueError):
+                await emit("vision_director", "Visual review was unavailable. Preparing an unreviewed draft.", 92)
+                return None
         for attempt in range(2):
             try:
-                return json.loads(await generate(prompt, pictures=sheets, max_tokens=2400, stage="visual_review",
+                return json.loads(await generate(prompt, pictures=sheets, stage="visual_review",
                                                  schema=DirectedReview))
             except AntigravityError as error:
                 if attempt or error.category not in {"timeout", "transient"}:
@@ -738,13 +765,14 @@ async def make_film(settings, directory, brief, emit, style="deep_dive", citatio
                     raise
 
     for attempt in range(3):
+        wheel_samples = {} if turn_samples else None
         try:
             shot_plan = build_shot_plan_from_storyboard(
                 board, "", art_direction=art_direction, recipes=recipes, spatial_recipes=spatial_recipes,
                 shot_bodies=shot_bodies, directory=directory,
             )
             html = compile_shot_plan_html(directory, shot_plan)
-            await capture_keyframes(html, directory, times, validate_clock=True)
+            await capture_keyframes(html, directory, times, validate_clock=True, wheel_samples=wheel_samples)
         except (ValueError, BrowserError) as exc:
             if attempt == 2:
                 raise
@@ -756,11 +784,13 @@ async def make_film(settings, directory, brief, emit, style="deep_dive", citatio
             continue
         if attempt:
             await emit("vision_director", "Checking revised motion and continuity.", 84 + attempt * 3)
-        sheets = await asyncio.to_thread(review_sheets, directory / "audit", times)
+        frames_per_sheet = 12 if timing_version == 2 else 9
+        sheets = await asyncio.to_thread(review_sheets, directory / "audit", times, review_times,
+                                         frames_per_sheet=frames_per_sheet)
         diagnostics = await asyncio.to_thread(motion_diagnostics, board, directory, times)
         responses = []
         for sheet_index in range(0, len(sheets), 2):
-            sample = times[sheet_index * 9:(sheet_index + 2) * 9]
+            sample = review_times[sheet_index * frames_per_sheet:(sheet_index + 2) * frames_per_sheet]
             responses.append(await review_sheet(
                 f"Inspect these contact sheets against the supplied story. They show {len(sample)} "
                 f"sampled frames at timestamps {sample} (trailing dark cells without a timestamp are grid padding, "
@@ -771,10 +801,20 @@ async def make_film(settings, directory, brief, emit, style="deep_dive", citatio
                 "headlines, blank sampled frames, unrelated subject or static shots. Check visual continuity "
                 "across cuts and ensure depicted actions match the narration. For 3D, flag occlusion of the "
                 "main action, decorative geometry with no story purpose, and misleading movement. Use frame-change diagnostics "
-                "as a cue to examine a shot, including whether a still moment is an intentional hold. "
-                + json.dumps({"frame_diagnostics": diagnostics}) + "\n" +
+                "as a cue. Whole-frame change averages include the static background. Compare moving parts at multiple "
+                "timestamps within the shot. Measured wheel angles are clockwise degrees from the rendered CSS transforms "
+                "at the listed timestamps, modulo 360, and help distinguish motion from spoke symmetry. An intentional macro "
+                "can crop the wider object if the focal action is clear. "
+                + json.dumps({"frame_diagnostics": diagnostics,
+                              "wheel_angles": {t: wheel_samples[t] for t in sample if wheel_samples and t in wheel_samples}}) + "\n" +
                 json.dumps([scene.model_dump(include={"id", "start", "end", "headline", "narration", "visual_prompt"})
                             for scene in board.scenes]), sheets[sheet_index:sheet_index + 2]))
+            if responses[-1] is None:
+                review_unavailable = True
+                break
+        if review_unavailable:
+            (directory / "visual-review.json").write_text(json.dumps({"usable": False, "status": "unavailable"}), encoding="utf-8")
+            break
         review = {
             "usable": all(item["usable"] for item in responses),
             "issues": " ".join(item["issues"] for item in responses if item["issues"]),
@@ -814,7 +854,8 @@ async def make_film(settings, directory, brief, emit, style="deep_dive", citatio
     await emit("renderer", "Assembling the browser reel.", 95)
     return prepare_reel(
         html, board, [asset], audio, directory, quality_mode,
-        review_label=(f"{api.label}-reviewed animation" if visual_verified else "Draft · visual issues flagged"),
+        review_label=(f"{api.label}-reviewed animation" if visual_verified else
+                      "Draft · visual review unavailable" if review_unavailable else "Draft · visual issues flagged"),
         production_provider=api.label, production_models=api.used_models, source_url=source_url,
         enhanced_brief=enhanced_brief,
     )
