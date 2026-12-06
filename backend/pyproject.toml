@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "cutline-backend"
 version = "0.1.0"
-description = "Multimodal multi-agent weekend trailer renderer"
+description = "Build original playable 2D games with Antigravity, from arcade levels and racing circuits to tactical arenas, crafting, and deck battles."
 requires-python = ">=3.12"
 dependencies = [
   "fastapi>=0.115,<1",
@@ -38,6 +38,7 @@ include = ["app*"]
 
 [tool.setuptools.package-data]
 "app.studio" = ["skills/*/SKILL.md"]
+"app.original_games" = ["*.mjs"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

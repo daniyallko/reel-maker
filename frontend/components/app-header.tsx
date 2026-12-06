@@ -1,5 +1,6 @@
 "use client";
 
+import { STUDIO_NAME } from "@/lib/branding";
 import { AnimatePresence, motion } from "motion/react";
 import { useMotionPreference as useReducedMotion } from "@/lib/use-motion-preference";
 import Link from "next/link";
@@ -46,9 +47,9 @@ export function AppHeader({ projectId, status = "MOTION BAY 01", navItems = [{ l
             transition={{ type: "spring", stiffness: 350, damping: 28 }}
           >
             <motion.div whileHover={reducedMotion ? undefined : { scale: 1.02 }} whileTap={reducedMotion ? undefined : { scale: 0.98 }}>
-              <Link href="/" className="flex h-9 items-center gap-2 px-3 sm:h-12 sm:px-5" aria-label="LINK2REEL home">
+              <Link href="/" className="flex h-9 items-center gap-2 px-3 sm:h-12 sm:px-5" aria-label={STUDIO_NAME + " home"}>
                 <CutlineLogo className="size-4 text-white sm:size-[18px]" />
-                <span className="whitespace-nowrap text-[13px] tracking-tight text-white sm:text-base">LINK2REEL</span>
+                <span className="whitespace-nowrap text-[13px] tracking-tight text-white sm:text-base">{STUDIO_NAME}</span>
               </Link>
             </motion.div>
           </motion.div>

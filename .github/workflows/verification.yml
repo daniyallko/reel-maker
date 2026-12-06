@@ -34,6 +34,8 @@ jobs:
           python -m playwright install --with-deps chromium
       - name: Run backend tests
         working-directory: backend
+        env:
+          GAME_BENCHMARK_OUTPUT: ../frontend/test-results/benchmark-games
         run: python -m pytest -q
       - name: Verify frontend and static Pages build
         working-directory: frontend
@@ -59,6 +61,8 @@ jobs:
           cd frontend
           node tests/studio-e2e.mjs
           node tests/arcade-controls-e2e.mjs
+          node tests/arcade-build-e2e.mjs
+          node tests/game-benchmarks-e2e.mjs
           node tests/game-projects-e2e.mjs
           GAME_TEST_BROWSER=firefox node tests/arcade-controls-e2e.mjs
           GAME_TEST_BROWSER=webkit node tests/arcade-controls-e2e.mjs

@@ -62,15 +62,40 @@ export function unreachableTargets(level: ArcadeLevel) {
   ];
 }
 
-export function createArcade(kind: ArcadeKind, difficulty: Difficulty = "normal", world: ArcadeTheme | "auto" = "auto", brief = ""): ArcadeLevel {
+export function arcadeSeed(text: string) {
+  let seed = 0;
+  for (const letter of text) seed = Math.imul(seed, 31) + letter.charCodeAt(0) | 0;
+  return seed >>> 0;
+}
+
+export function planArcade(kind: ArcadeKind, difficulty: Difficulty, world: ArcadeTheme | "auto", brief: string) {
   const lines = brief.trim().split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
-  const directive = /^(?:goal|objective|patrols|enemies)\s*:/i;
-  const [first, ...notes] = lines.filter((line) => !directive.test(line));
-  const title = first?.trim().replace(/^#+\s*/, "").slice(0, 64) || (kind === "platformer" ? "Lantern Trail" : "Relay Outpost");
+  const directive = /^(?:title|goal|objective|patrols|enemies)\s*:/i;
+  const [first, ...notes] = lines.filter((line) => !directive.test(line) && !/^collectible\s*:/i.test(line));
+  const requestedTitle = lines.find((line) => /^title\s*:\s*.+/i.test(line))?.replace(/^title\s*:\s*/i, "");
+  const heading = requestedTitle || first?.replace(/^#+\s*/, "")
+    .replace(/^(?:please\s+)?(?:build|make|create|design)\s+(?:(?:me\s+)?(?:a|an)\s+)?(?:2d\s+)?(?:platformer|run.and.gun|arcade|game)(?:\s+game)?\s+(?:about|where|set in)\s+(?:(?:a|an)\s+)?/i, "");
+  const titleText = heading?.trim().slice(0, 64);
+  const title = titleText ? titleText.charAt(0).toUpperCase() + titleText.slice(1) : kind === "platformer" ? "Lantern Trail" : "Relay Outpost";
   const theme = world !== "auto" ? world : /cave|cavern|mine|volcan|underground/i.test(brief) ? "cavern" :
     /sky|cloud|space|star|orbit|relay/i.test(brief) || (!brief && kind === "run-and-gun") ? "sky" : "forest";
-  const seed = [...title].reduce((value, letter) => Math.imul(value, 31) + letter.charCodeAt(0) | 0, 0) >>> 0;
+  const seed = arcadeSeed(lines.join("\n") || title);
   const route = brief.trim() ? (["classic", "ridge", "viaduct"] as const)[seed % 3] : undefined;
+  const directiveCount = brief.match(/^(?:patrols|enemies)\s*:\s*(\d{1,2})\s*$/im)?.[1];
+  const patrolCount = directiveCount === undefined ? (/\b(?:no|without) (?:enemy patrols|patrols|enemies)\b/i.test(brief) ? 0 : undefined) : Number(directiveCount);
+  const requestedGoal = brief.match(/^(?:goal|objective)\s*:\s*(\S[^\r\n]*)/im)?.[1].trim();
+  const destination = brief.match(/\b(?:reach|head to|finish at|get to)\s+([^.!?;\r\n]+)/i)?.[1] ??
+    brief.match(/\bdeliver(?:ing)?\s+[^.!?;\r\n]+?\s+to\s+([^.!?;\r\n]+)/i)?.[1];
+  const objective = (requestedGoal || (destination && "Reach " + destination.trim() + "."))?.slice(0, 180);
+  const pickupLines = lines.filter((line) => /^collectible\s*:/i.test(line));
+  const pickups = [...new Set((pickupLines.length ? pickupLines : notes).map((line) =>
+    line.replace(/^(?:collectible\s*:\s*)|^[-*#\d.\s]+/i, "").slice(0, 80)).filter(Boolean))].slice(0, 6);
+  return { kind, difficulty, title, theme, seed, route, patrolCount,
+    objective: objective || (kind === "platformer" ? "Recover the beacons and reach the exit." : "Cross the outpost and reach the exit. Your blaster can clear the patrols."),
+    pickups: pickups.length ? pickups : ["Signal beacon", "Trail marker", "Power cell", "Relay key"] };
+}
+
+export function assembleArcade({ kind, difficulty, title, theme, seed, route, patrolCount, objective, pickups }: ReturnType<typeof planArcade>): ArcadeLevel {
   const formations = [[320, 302], [322, 284], [296, 314]];
   const platforms = groundFor({ route }).flatMap((section, i) => {
     const heights = formations[(seed + i) % formations.length];
@@ -78,15 +103,14 @@ export function createArcade(kind: ArcadeKind, difficulty: Difficulty = "normal"
   });
   const basePatrols = difficulty === "easy" ? [480, 1140, 1870, 2530] :
     difficulty === "hard" ? [310, 500, 890, 1150, 1580, 1875, 2300, 2525, 2650] : [460, 920, 1175, 1690, 1920, 2480, 2620];
-  const count = brief.match(/^(?:patrols|enemies)\s*:\s*(\d{1,2})\s*$/im)?.[1];
   const patrolPositions = [360, 480, 545, 802, 932, 1125, 1240, 1510, 1660, 1900, 1970, 2280, 2500, 2630];
   const safePatrols = patrolPositions.filter((x) => patrolPosition(x, { route }));
-  const enemies = count === undefined ? basePatrols.filter((x) => patrolPosition(x, { route })) : safePatrols.slice(0, Number(count));
-  const objective = brief.match(/^(?:goal|objective)\s*:\s*(\S[^\r\n]*)/im)?.[1].trim().slice(0, 180);
-  const pickups = [...new Set(notes.map((line) => line.replace(/^(?:collectible\s*:\s*)|^[-*#\d.\s]+/i, "").slice(0, 80)).filter(Boolean))].slice(0, 6);
-  return { version: 1, kind, title, theme, difficulty, platforms, enemies, checkpoint: 1730, exit: 2740, ...(route ? { route } : {}),
-    objective: objective || (kind === "platformer" ? "Recover the beacons and reach the exit." : "Cross the outpost and reach the exit. Your blaster can clear the patrols."),
-    pickups: pickups.length ? pickups : ["Signal beacon", "Trail marker", "Power cell", "Relay key"] };
+  const enemies = patrolCount === undefined ? basePatrols.filter((x) => patrolPosition(x, { route })) : safePatrols.slice(0, patrolCount);
+  return { version: 1, kind, title, theme, difficulty, platforms, enemies, checkpoint: 1730, exit: 2740, ...(route ? { route } : {}), objective, pickups };
+}
+
+export function createArcade(kind: ArcadeKind, difficulty: Difficulty = "normal", world: ArcadeTheme | "auto" = "auto", brief = ""): ArcadeLevel {
+  return assembleArcade(planArcade(kind, difficulty, world, brief));
 }
 
 export function validLevel(value: unknown): value is ArcadeLevel {

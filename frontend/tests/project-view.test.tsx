@@ -26,7 +26,7 @@ vi.mock("@/lib/use-project-events", () => ({
 describe("ProjectView chrome", () => {
   it("removes the application top bar from the production page", () => {
     render(<ProjectView id="telemetry01" />);
-    expect(screen.queryByText("LINK2REEL")).not.toBeInTheDocument();
+    expect(screen.queryByText("Prompt Arcade")).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Create" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Open navigation" })).not.toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Building your cinematic reel" })).toBeInTheDocument();

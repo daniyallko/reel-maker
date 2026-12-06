@@ -12,6 +12,7 @@ ANTIGRAVITY_MODEL = "gemini-4-hydrogen-xhigh"
 class Settings(BaseSettings):
     antigravity_cli_path: str = Field(default="agy", validation_alias="ANTIGRAVITY_CLI_PATH")
     antigravity_timeout_seconds: int = Field(default=240, ge=1, le=600, validation_alias="ANTIGRAVITY_TIMEOUT_SECONDS")
+    original_game_design_timeout_seconds: int = Field(default=360, ge=30, le=600, validation_alias="ORIGINAL_GAME_DESIGN_TIMEOUT_SECONDS")
     antigravity_job_seconds: int = Field(default=900, ge=60, le=3600, validation_alias="ANTIGRAVITY_JOB_SECONDS")
     deploy_origin_secret: str | None = Field(default=None, validation_alias="REEL_ORIGIN_SECRET")
     access_team_domain: str | None = Field(default=None, validation_alias="CF_ACCESS_TEAM_DOMAIN")

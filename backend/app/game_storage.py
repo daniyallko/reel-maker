@@ -35,6 +35,21 @@ def game_db():
                 id TEXT PRIMARY KEY, owner TEXT NOT NULL, state TEXT NOT NULL, input TEXT, output TEXT,
                 error TEXT, queued REAL NOT NULL, started REAL, finished REAL, lease TEXT, lease_until REAL
             );
+            CREATE TABLE IF NOT EXISTS game_builds (
+                id TEXT PRIMARY KEY, owner TEXT NOT NULL, request_key TEXT NOT NULL, state TEXT NOT NULL,
+                brief TEXT NOT NULL, seed TEXT NOT NULL, attempt INTEGER NOT NULL DEFAULT 1,
+                queued REAL NOT NULL, started REAL, finished REAL, lease TEXT, lease_until REAL,
+                error TEXT, package TEXT, draft TEXT, UNIQUE(owner, request_key)
+            );
+            CREATE INDEX IF NOT EXISTS game_builds_state ON game_builds(state, queued);
+            CREATE TABLE IF NOT EXISTS game_build_recovery (
+                build TEXT PRIMARY KEY, checkpoint TEXT NOT NULL DEFAULT '{}',
+                automatic_retries INTEGER NOT NULL DEFAULT 0, error_code TEXT
+            );
+            CREATE TABLE IF NOT EXISTS game_novelty (
+                build TEXT PRIMARY KEY, owner TEXT NOT NULL, created REAL NOT NULL, fingerprint TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS game_novelty_owner ON game_novelty(owner, created DESC);
         """)
         with connection:
             yield connection

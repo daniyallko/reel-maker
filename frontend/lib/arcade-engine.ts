@@ -1,4 +1,4 @@
-import { collectibleSpots, groundFor, HEIGHT, WIDTH, WORLD_WIDTH, type ArcadeLevel } from "./arcade";
+import { arcadeSeed, collectibleSpots, groundFor, HEIGHT, WIDTH, WORLD_WIDTH, type ArcadeLevel } from "./arcade";
 
 export type Action = "left" | "right" | "jump" | "fire";
 export const STEP = 1 / 120;
@@ -18,6 +18,7 @@ export function startLevel(level: ArcadeLevel) {
     bolts: [] as Bolt[],
     patrols: level.enemies.map((x, index): Patrol => ({ x, center: x, y: 408, alive: true, direction: index % 2 ? 1 : -1 })),
     surfaces: [...groundFor(level), ...level.platforms],
+    scenery: arcadeSeed(level.title + "\n" + level.objective),
     beacons: collectibleSpots(level).map(({ x, y, text }): Beacon => ({ x, y, text, collected: false })),
   };
 }
@@ -131,9 +132,15 @@ export function advance(run: Run, level: ArcadeLevel, input: ReadonlySet<Action>
 }
 
 const PALETTES = {
-  forest: { sky: "#111c2b", horizon: "#254b48", hills: "#153231", light: "#7ed9b4", ground: "#293a36", bright: "#a5f4c7" },
-  cavern: { sky: "#1b1528", horizon: "#472a46", hills: "#30233b", light: "#ffb178", ground: "#413249", bright: "#f3c1fc" },
-  sky: { sky: "#14203e", horizon: "#375275", hills: "#293750", light: "#93dbff", ground: "#2e3e59", bright: "#c4e7ff" },
+  forest: { sky: "#111c2b", hills: "#153231", light: "#7ed9b4", ground: "#293a36", bright: "#a5f4c7" },
+  cavern: { sky: "#1b1528", hills: "#30233b", light: "#ffb178", ground: "#413249", bright: "#f3c1fc" },
+  sky: { sky: "#14203e", hills: "#293750", light: "#93dbff", ground: "#2e3e59", bright: "#c4e7ff" },
+};
+
+const HORIZON_TINTS = {
+  forest: ["#254b48", "#554344", "#24445a", "#3a5140"],
+  cavern: ["#472a46", "#5a382c", "#263c53", "#48365a"],
+  sky: ["#375275", "#674961", "#2d6068", "#55557e"],
 };
 
 export function drawArcade(ctx: CanvasRenderingContext2D, level: ArcadeLevel, run: Run) {
@@ -145,19 +152,49 @@ export function drawArcade(ctx: CanvasRenderingContext2D, level: ArcadeLevel, ru
   };
   const glow = ctx.createLinearGradient(0, 0, 0, HEIGHT);
   glow.addColorStop(0, palette.sky);
-  glow.addColorStop(1, palette.horizon);
+  glow.addColorStop(1, HORIZON_TINTS[level.theme][run.scenery % 4]);
   ctx.fillStyle = glow;
   ctx.fillRect(0, 0, WIDTH, HEIGHT);
   for (let i = 0; i < 72; i++) {
     const x = ((i * 113 - camera * .14) % 1000 + 1000) % 1000;
     box(x, 25 + (i * 79) % 264, i % 7 ? 2 : 3, 2, i % 5 === 0 ? palette.bright : "#ffffff35");
   }
+  if (level.theme !== "cavern") {
+    const x = 161 + ((run.scenery >>> 8) % 630) - camera * .09;
+    const y = 95 + ((run.scenery >>> 18) % 100);
+    const radius = 25 + ((run.scenery >>> 25) % 33);
+    const halo = ctx.createRadialGradient(x, y, radius / 2, x, y, radius * 2);
+    halo.addColorStop(0, palette.light + "55");
+    halo.addColorStop(1, palette.light + "00");
+    ctx.fillStyle = halo;
+    ctx.fillRect(x - radius * 2, y - radius * 2, radius * 4, radius * 4);
+    ctx.fillStyle = palette.light + "aa";
+    ctx.beginPath();
+    ctx.arc(x, y, radius, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
   for (let i = -1; i < 10; i++) {
     const x = i * 137 - (camera * .24 % 137);
-    const y = 272 + (i * i * 41) % 97;
+    const y = 247 + ((i * i * 41 + (run.scenery >>> 12)) % 119);
     ctx.fillStyle = palette.hills;
     ctx.beginPath();
     ctx.moveTo(x - 82, 451); ctx.lineTo(x + 20, y); ctx.lineTo(x + 46, y + 13); ctx.lineTo(x + 143, 451); ctx.fill();
+  }
+  ctx.fillStyle = palette.hills;
+  for (let i = -1; i <= 11; i++) {
+    const variation = (run.scenery >>> ((i + 1) * 3 % 26)) & 63;
+    const x = i * 99 + variation - (camera * .45 % 99);
+    const height = 40 + variation;
+    ctx.beginPath();
+    if (level.theme === "cavern") {
+      ctx.moveTo(x - 49, 0); ctx.lineTo(x + 44, 0); ctx.lineTo(x + 6, height + 28);
+    } else if (level.theme === "forest") {
+      ctx.moveTo(x - 23, 440); ctx.lineTo(x, 440 - height); ctx.lineTo(x + 23, 440);
+    } else {
+      ctx.moveTo(x - 32, 329); ctx.lineTo(x + 55, 329); ctx.lineTo(x + 16, 354 + variation / 3);
+    }
+    ctx.fill();
   }
   ctx.save();
   ctx.translate(-camera, 0);

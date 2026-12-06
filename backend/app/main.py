@@ -12,6 +12,8 @@ from fastapi.staticfiles import StaticFiles
 from app.api import router, settings
 from app.admission import UploadBodyLimit
 from app.games import router as game_router, run_game_revisions
+from app.original_games.routes import router as original_game_router
+from app.original_games.worker import run_game_builds
 from app.project_access import DASHBOARD_ASSERTION, EDITOR_IMAGE, PUBLIC_MEDIA, STUDIO_PROJECT, DashboardIdentity, ProjectAccess
 from app.studio.api import exports as studio_exports, manager as studio_manager, router as studio_router
 from app.studio.api import scene_revisions
@@ -20,7 +22,7 @@ from app.studio.cleanup import run_storage_cleanup
 
 @asynccontextmanager
 async def lifespan(_app):
-    workers = [asyncio.create_task(run_game_revisions())]
+    workers = [asyncio.create_task(run_game_revisions()), asyncio.create_task(run_game_builds())]
     if settings.studio_recover_on_startup:
         workers.append(asyncio.create_task(studio_manager.recover_pending()))
     if studio_exports.inline:
@@ -36,7 +38,12 @@ async def lifespan(_app):
         await asyncio.gather(*workers, return_exceptions=True)
 
 
-app = FastAPI(title="CUTLINE", version="0.1.0", lifespan=lifespan)
+app = FastAPI(
+    title="Prompt Arcade API",
+    description="Build, validate, and publish original browser games and editable motion reels.",
+    version="0.1.0",
+    lifespan=lifespan,
+)
 dashboard = DashboardIdentity()
 
 
@@ -86,7 +93,7 @@ async def verify_deployed_origin(request: Request, call_next):
         quota = None
         if request.method == "POST" and path in {"/api/projects", "/api/studio/projects"}:
             quota = ("generation", settings.generation_limit_hourly, 3600)
-        elif request.method == "POST" and path == "/api/games/improve":
+        elif request.method == "POST" and (path in {"/api/games/improve", "/api/games/builds"} or (path.startswith("/api/games/builds/") and path.endswith("/retry"))):
             quota = ("generation", settings.generation_limit_hourly, 3600)
         elif (request.method == "POST" and path in {"/api/games/document", "/api/games/publish", "/api/games/drafts"}) or (
             request.method == "PUT" and path.startswith("/api/games/drafts/")
@@ -151,6 +158,7 @@ app.add_middleware(UploadBodyLimit, settings=settings)
 app.include_router(router)
 app.include_router(studio_router)
 app.include_router(game_router)
+app.include_router(original_game_router)
 class ProjectMedia(StaticFiles):
     async def get_response(self, path, scope):
         if path.replace("\\", "/").split("/", 1)[0] == ".studio-state":

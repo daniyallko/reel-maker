@@ -1,6 +1,14 @@
-# LINK2REEL
+# Prompt Arcade
 
-LINK2REEL builds playable 2D levels from a brief or source notes. Open **Puzzle Games** for educational card games or **Reel Studio** for sourced vertical motion reels. **Projects** lists saved games and reels.
+Prompt Arcade turns a brief or supporting documents into an original playable 2D game. Describe the rules and world you want, watch the build terminal, then play, edit, or share the game in your browser.
+
+| Studio | What you can make |
+| --- | --- |
+| **Game Studio** | Platformers, run-and-gun levels, circuit races, tactical arenas, lane strategy, battle royale, extraction, crafting, deck battles, idle games, and driving missions |
+| **Puzzle Games** | Educational sorting, ordering, and exploration games from source notes |
+| **Reel Studio** | Editable, sourced vertical motion reels with narration, music, and MP4 export |
+
+**Projects** keeps saved games, revisions, share links, and reels together.
 
 ## Run
 
@@ -31,31 +39,28 @@ The launcher defaults to 3 GiB (`CUTLINE_MEMORY_MAX`) and limits native worker t
 NODE_OPTIONS=--max-old-space-size=1536 npm --prefix frontend run dev -- --hostname 0.0.0.0 --port 3000
 ```
 
-Sign in to Antigravity CLI under the Linux or WSL user running the backend. Use **Watch portfolio demo** for the offline sample.
+Sign in to Antigravity CLI under the Linux or WSL user running the backend. Use **Play demo** for the local arcade sample or **Watch portfolio demo** in Reel Studio.
 
-## Arcade controls
+## Game builds
 
-Open the homepage and choose **Play demo**, or create a level from a brief. The keyboard and controller controls also work in shared levels.
+1. Enter a description and optionally attach PDF, DOCX, TXT, or Markdown.
+2. Select a game mode or let the brief choose it. **Create game** opens the new build's terminal as soon as the job is queued.
+3. Antigravity CLI uses Gemini 4 Hydrogen XHigh to design the rules, world, art, and music. The worker compiles original assets, checks for reuse, and playtests the game with the same simulation used in the browser.
+4. Play the verified result, inspect its assets, or select **Save to Projects** to keep a draft. Shared games are snapshots that can be revoked from **Projects**.
 
-| Action | Keyboard | Standard gamepad |
-| --- | --- | --- |
-| Move | Left/Right or A/D | D-pad or left stick |
-| Jump, then jump again in midair | Space, Up, or W | Bottom face button |
-| Fire in run-and-gun | X or J | Left face button or right trigger |
-| Pause or resume | Escape or P | Menu/Start |
-| Restart | R | Menu/Start after clearing the level |
+The build worker checkpoints completed stages. Temporary failures auto-continue up to twice after 5 and 20 seconds. The terminal shows the retry countdown and supports canceling. Temporary builds expire after 24 hours. Saved revisions and shared snapshots stay in the project library.
 
-Click or tab into the play area for keyboard shortcuts. Press any controller button to let the browser detect it. [Gamepad standard mapping](https://www.w3.org/TR/gamepad/#remapping)
+| Mode | Controls |
+| --- | --- |
+| Arcade | Arrows or WASD to move, Space to jump, E to interact, and X to fire when the game has shooting |
+| Racing | Arrows or WASD to drive, Space to drift, and Q/E for manual shifts |
+| Arena and strategy | Arrows or WASD to move, point or tap to aim, Space to fire, R to reload, E to interact, Q for abilities, and B to build where available |
 
-## Model stack and revision jobs
+The player shows the controls for the generated game. Standard controllers and touch controls are available in the action and racing players. **Play demo** opens a local arcade sample. [Engine benchmark cases and remaining gaps](docs/game-engine-benchmarks.md)
 
-- Antigravity CLI uses `gemini-4-hydrogen-xhigh` for reel direction, claims, and visual review, and for optional game revisions.
-- Reels use local Piper narration, Chromium for browser frame capture, and FFmpeg for MP4 downloads. SVG, canvas, and CSS 3D render supported motion graphics locally.
-- Game creation and playback run locally in the browser. Explicit AI revision requests queue in SQLite and can be canceled. The original game stays playable while the revision runs.
+## Reel Studio
 
-Game drafts retain saved revisions. Published links point to separate snapshots and can be revoked in **Projects**. In a protected deployment, recipients need dashboard access and the share link. Raw source files and notes stay out of published snapshots.
-
-Run the arcade browser smoke with `node tests/arcade-controls-e2e.mjs` in `frontend`. Set `GAME_TEST_BROWSER=firefox` or `GAME_TEST_BROWSER=webkit` to check another engine. For hardware acceptance, pair a standard-mapped controller and verify movement, double-jump, fire, pause and resume, and disconnect during play on both the editor and shared player.
+Antigravity uses Hydrogen XHigh for reel direction, evidence review, and visual review. Piper generates narration locally, Chromium captures frames, and FFmpeg exports MP4 files. SVG, Canvas, and CSS 3D compose the browser preview.
 
 ## Production graph
 
@@ -96,7 +101,17 @@ The backend supplies the matching `SKILL.md` instructions to each Antigravity CL
 
 The [Oracle and Cloudflare Pages setup](deploy/oracle/README.md) includes the systemd service, Pages build settings, private proxy credentials, and deployment checks.
 
-## Studio API
+## API
+
+### Original games
+
+- `POST /api/games/builds` queues a brief and returns a build ID.
+- `GET /api/games/builds/{id}` returns status and terminal events.
+- `GET /api/games/builds/{id}/package` returns the verified game.
+- `POST /api/games/builds/{id}/retry` resumes an eligible failed or canceled build.
+- `DELETE /api/games/builds/{id}` cancels a queued or running build.
+
+### Motion reels
 
 Antigravity Hydrogen XHigh is the AI integration. The [provider archive](archive/non-antigravity-integrations/ARCHIVE.md) records the retired integrations and the revision they came from.
 
@@ -111,7 +126,7 @@ Antigravity Hydrogen XHigh is the AI integration. The [provider archive](archive
 - `GET /api/studio/projects/{id}/download` — ZIP for legacy pre-rendered projects
 - `/media/{id}/...` — captures, generated art, audio, audit contact sheet, and final video
 
-Legacy CUTLINE routes under `/api/projects` remain available for backward compatibility. LINK2REEL uses only `/api/studio`.
+The studio uses `/api/studio` for reels. Older clients can still use the CUTLINE routes under `/api/projects`.
 
 ## Offline sample
 
@@ -133,6 +148,8 @@ cd ../frontend
 npm test
 npm run typecheck
 npm run build
+node tests/arcade-build-e2e.mjs
+node tests/arcade-controls-e2e.mjs
 node tests/studio-e2e.mjs
 CUTLINE_EDITOR_TEST_PROJECT=PROJECT_ID node tests/editor-scrub-bench.mjs
 ```

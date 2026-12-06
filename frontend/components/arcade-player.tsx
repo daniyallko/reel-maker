@@ -12,7 +12,7 @@ const CONTROLLER_STATUS: Record<ControllerStatus, string> = {
   unavailable: "Gamepad input is unavailable in this browser session.",
 };
 
-export function ArcadePlayer({ level }: { level: ArcadeLevel }) {
+export function ArcadePlayer({ level, onPreview }: { level: ArcadeLevel; onPreview?: (ready: boolean) => void }) {
   const area = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const keyboard = useRef(new Map<string, Action>());
@@ -46,7 +46,7 @@ export function ArcadePlayer({ level }: { level: ArcadeLevel }) {
 
   useEffect(() => {
     const context = canvas.current?.getContext("2d");
-    if (!context) return;
+    if (!context) { onPreview?.(false); return; }
     const run = startLevel(level);
     releaseControls();
     isPaused.current = false;
@@ -62,6 +62,7 @@ export function ArcadePlayer({ level }: { level: ArcadeLevel }) {
     let id = 0;
     const clear = () => { releaseControls(); pad.menu = true; };
     drawArcade(context, level, run);
+    onPreview?.(true);
     function frame(now: number) {
       const focus = document.activeElement;
       const visible = !document.hidden && document.hasFocus();
@@ -114,7 +115,7 @@ export function ArcadePlayer({ level }: { level: ArcadeLevel }) {
       window.removeEventListener("keyup", releaseKey);
       document.removeEventListener("visibilitychange", clear);
     };
-  }, [attempt, level, pause, releaseControls, restart]);
+  }, [attempt, level, onPreview, pause, releaseControls, restart]);
 
   function keyDown(event: KeyboardEvent) {
     if (event.target !== area.current || event.ctrlKey || event.metaKey || event.altKey) return;

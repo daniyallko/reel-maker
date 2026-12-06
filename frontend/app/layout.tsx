@@ -1,5 +1,6 @@
 import type { Metadata, Viewport } from "next";
 import { Anton_SC, Space_Mono } from "next/font/google";
+import { STUDIO_DESCRIPTION, STUDIO_NAME } from "@/lib/branding";
 import "./globals.css";
 import "./glyph-fonts.css";
 import "./glyph.css";
@@ -16,8 +17,8 @@ const spaceMono = Space_Mono({
 const anton = Anton_SC({ subsets: ["latin"], weight: "400", variable: "--font-anton-sc", display: "swap" });
 
 export const metadata: Metadata = {
-  title: "LINK2REEL",
-  description: "Turn a story, public link, or supporting document into an editable vertical motion reel.",
+  title: { default: STUDIO_NAME, template: "%s | " + STUDIO_NAME },
+  description: STUDIO_DESCRIPTION,
 };
 
 export const viewport: Viewport = {

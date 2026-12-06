@@ -1,30 +1,41 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { STUDIO_NAME } from "@/lib/branding";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import { CHECKPOINTS, createArcade, MAX_EXIT, MIN_EXIT, loadArcade, patrolPosition, saveArcade, TERRAIN_NAMES, unreachableTargets, validLevel, type ArcadeLevel, type TerrainRoute } from "@/lib/arcade";
-import { useGameDraft, useGameRevision } from "@/lib/game-projects";
+import { arcadeBuildPath, loadArcadeBuild, saveArcadeBuild, type ArcadeBuild } from "@/lib/arcade-build";
+import { gameEditor, useGameDraft, useGameRevision } from "@/lib/game-projects";
 import { gameRequest } from "@/lib/mini-game";
 import { ArcadePlayer } from "./arcade-player";
 import { GameDraftControls, GameRevisionStatus } from "./game-project-tools";
+import { GameBuildTerminal } from "./game-build-terminal";
 import { LevelMap } from "./level-map";
 
 const MODE_LABEL = { platformer: "Platformer", "run-and-gun": "Run and gun" };
 
-export function ArcadeHeader() {
+export function ArcadeHeader({ editorHref = "/arcade/" }: { editorHref?: string }) {
   return <nav className="arcade-nav" aria-label="Studio">
-    <Link href="/">LINK2REEL</Link><div><Link href="/arcade/">Level editor</Link><Link href="/projects/">Projects</Link></div>
+    <Link href="/">{STUDIO_NAME}</Link><div><Link href="/">New game</Link><Link href={editorHref}>Level editor</Link><Link href="/projects/">Projects</Link></div>
   </nav>;
 }
 
-export function ArcadeLevelView({ level }: { level: ArcadeLevel }) {
+export function ArcadeLevelView({ level, onPreview }: { level: ArcadeLevel; onPreview?: (ready: boolean) => void }) {
   return <>
     <div className="hero-copy arcade-heading"><p className="hero-eyebrow">{MODE_LABEL[level.kind]}</p><h1>{level.title}</h1><p>{level.objective}</p></div>
-    <ArcadePlayer key={JSON.stringify(level)} level={level} />
+    <ArcadePlayer key={JSON.stringify(level)} level={level} onPreview={onPreview} />
   </>;
 }
 
-export function ArcadeStudio() {
+export function ArcadeStudioRoute() {
+  const params = useSearchParams();
+  const buildId = params.get("build");
+  const draftId = params.get("draft");
+  return <ArcadeStudio key={buildId !== null ? `build:${buildId}` : `draft:${draftId ?? "working"}`} buildId={buildId} draftId={draftId} />;
+}
+
+function ArcadeStudio({ buildId, draftId }: { buildId: string | null; draftId: string | null }) {
   const [level, setLevel] = useState<ArcadeLevel | null>(null);
   const [playable, setPlayable] = useState<ArcadeLevel | null>(null);
   const [brief, setBrief] = useState("");
@@ -32,28 +43,55 @@ export function ArcadeStudio() {
   const [error, setError] = useState("");
   const [share, setShare] = useState("");
   const [publishing, setPublishing] = useState(false);
+  const [build, setBuild] = useState<ArcadeBuild | null>(null);
+  const activeBuild = useRef<ArcadeBuild | null>(null);
   const savedDraft = useGameDraft();
-  const revisions = useGameRevision<ArcadeLevel>("arcade", savedDraft.draft?.id);
+  const revisions = useGameRevision<ArcadeLevel>("arcade", savedDraft.draft?.id, buildId ?? undefined);
   const revision = revisions.job?.status === "complete" && validLevel(revisions.job.game) ? revisions.job.game : null;
   const opened = useRef(false);
 
   useEffect(() => {
+    if (buildId !== null) {
+      const fresh = loadArcadeBuild(buildId);
+      if (fresh) {
+        activeBuild.current = fresh;
+        setBuild(fresh);
+        setLevel(fresh.level);
+        setPlayable(fresh.level);
+        setBrief(fresh.brief);
+      }
+      return;
+    }
+    if (draftId !== null) return;
     const saved = loadArcade();
     const opening = saved?.level ?? createArcade("platformer");
     setLevel(opening);
     setPlayable(opening);
     setBrief(saved?.brief ?? "");
-  }, []);
+  }, [buildId, draftId]);
 
   useEffect(() => {
     if (opened.current || savedDraft.loading) return;
     opened.current = true;
-    if (validLevel(savedDraft.draft?.game)) {
+    if (!activeBuild.current && validLevel(savedDraft.draft?.game)) {
       setLevel(savedDraft.draft.game);
       setPlayable(savedDraft.draft.game);
       setBrief("");
     }
   }, [savedDraft.loading, savedDraft.draft]);
+
+  const recordPreview = useCallback((ready: boolean) => {
+    const current = activeBuild.current;
+    const preview = ready ? "ready" : "failed";
+    if (!current || current.preview === preview) return;
+    const result: ArcadeBuild = { ...current, preview, entries: [...current.entries, {
+      stage: "Preview", at: Date.now(), text: ready ? "First frame drawn. The game is ready to play." : "This browser could not initialize the game canvas.",
+      ...(!ready ? { error: true } : {}),
+    }] };
+    activeBuild.current = result;
+    setBuild(result);
+    try { saveArcadeBuild(result); } catch { /* the log remains available in the current editor */ }
+  }, []);
 
   function update(next: ArcadeLevel) {
     setLevel(next);
@@ -61,7 +99,13 @@ export function ArcadeStudio() {
     setError("");
     if (!validLevel(next)) { setError("Use the marked ranges and give each patrol its own position on solid ground."); return; }
     setPlayable(next);
-    try { saveArcade(next, brief); } catch { setError("Browser storage is unavailable. This edit is visible for the current session."); }
+    try {
+      if (activeBuild.current) {
+        const updated = { ...activeBuild.current, level: next };
+        saveArcadeBuild(updated);
+        activeBuild.current = updated;
+      } else if (!draftId && buildId === null) saveArcade(next, brief);
+    } catch { setError("Browser storage is unavailable. This edit is visible for the current session."); }
   }
 
   async function publish() {
@@ -91,11 +135,17 @@ export function ArcadeStudio() {
     else setError("Finish the level settings before saving.");
   }
 
-  return <div className="arcade-screen"><ArcadeHeader />
+  const editorHref = buildId !== null ? arcadeBuildPath(buildId, draftId ?? undefined) : draftId ? gameEditor("platformer", draftId) : undefined;
+  return <div className="arcade-screen"><ArcadeHeader editorHref={editorHref} />
     <main className="arcade-workspace">
       {savedDraft.loading && <p role="status">Opening level…</p>}
+      {build && <GameBuildTerminal entries={build.entries} status={build.preview === "ready" ? "Ready" : build.preview === "failed" ? "Failed" : "Opening preview"} />}
+      {!savedDraft.loading && !level && <div className="arcade-message arcade-error" role="alert">
+        <p>{savedDraft.failure || (buildId !== null ? "This game preview is unavailable in this tab. Create a new game or reopen a saved draft from Projects." : "This game draft is unavailable.")}</p>
+        <Link href="/">Create a new game</Link>
+      </div>}
       {!savedDraft.loading && level && playable && <>
-        <ArcadeLevelView level={playable} />
+        <ArcadeLevelView level={playable} onPreview={recordPreview} />
         <div className="arcade-toolbar">
           <button type="button" aria-expanded={edit} onClick={() => setEdit(!edit)}>{edit ? "Close editor" : "Edit level"}</button>
           <button type="button" disabled={publishing} onClick={() => void publish()}>{publishing ? "Publishing…" : "Share level"}</button>
@@ -108,7 +158,7 @@ export function ArcadeStudio() {
           <a href={share} target="_blank" rel="noreferrer">Open shared level ↗</a></div>}
         {error && <p className="arcade-message arcade-error" role="alert">{error}</p>}
         {revision && <div className="arcade-share"><div><strong>{revision.title}</strong><p>{revision.objective}</p></div>
-          <button type="button" onClick={() => { update({ ...level, title: revision.title, objective: revision.objective, theme: revision.theme, pickups: revision.pickups }); revisions.dismiss(); }}>Apply AI concept</button>
+          <button type="button" onClick={() => { update(revision); revisions.dismiss(); }}>Apply AI level</button>
           <button type="button" onClick={revisions.dismiss}>Dismiss</button></div>}
         {edit && <section className="arcade-editor glass" aria-label="Edit level">
           <div className="arcade-fields">

@@ -83,16 +83,42 @@ def test_arcade_snapshots_validate_edits_and_preserve_puzzle_links(tmp_path, mon
             pass
 
         async def generate(self, prompt, *, stage, schema):
-            assert stage == "game_improve" and schema is games.ArcadeConcept
-            return schema(title="Relay at dusk", objective="Find the relay.", theme="cavern", pickups=["Light"]).model_dump_json()
+            assert stage == "game_arcade_design" and schema is games.ArcadeLayout
+            assert all("## " + name in prompt for name in (
+                "game-maker", "game-world-building", "game-mechanics", "game-level-design", "game-polish", "game-playtest",
+            ))
+            return schema(title="Relay at dusk", objective="Find the relay.", theme="cavern", pickups=["Light"],
+                          platforms=[{"x": 320, "y": 315, "width": 150}], enemies=[500, 1150],
+                          checkpoint=998, exit=2710, route="ridge").model_dump_json()
 
     monkeypatch.setattr(games, "AntigravityProvider", ConceptProvider)
+    started = client.post("/api/games/improve", json={"game": level, "source": "A dusk relay station.", "preserve_theme": True})
+    run_queued_game()
+    path = f"/api/games/improve/{started.json()['id']}"
+    revision = client.get(path, params={"after": 0}).json()
+    assert revision["status"] == "complete"
+    improved = revision["game"]
+    assert improved["title"] == "Relay at dusk"
+    assert improved["platforms"] != level["platforms"] and improved["enemies"] == [500, 1150]
+    assert improved["checkpoint"] == 998 and improved["route"] == "ridge"
+    assert improved["kind"] == level["kind"] and improved["difficulty"] == level["difficulty"]
+    assert improved["theme"] == level["theme"]
+    assert any(entry["stage"] == "game_validate" and entry["kind"] == "result" for entry in revision["events"])
+    assert client.get(path, params={"after": revision["events"][-1]["sequence"]}).json()["events"] == []
+    assert client.get(path, params={"after": 0}, headers={"X-Test-Actor": "stranger"}).status_code == 404
+
+    class UnreachableProvider(ConceptProvider):
+        async def generate(self, prompt, *, stage, schema):
+            content = schema.model_validate_json(await super().generate(prompt, stage=stage, schema=schema))
+            content.platforms = [games.Platform(x=136, y=252, width=60)]
+            return content.model_dump_json()
+
+    monkeypatch.setattr(games, "AntigravityProvider", UnreachableProvider)
     started = client.post("/api/games/improve", json={"game": level, "source": "A dusk relay station."})
     run_queued_game()
-    revision = client.get(f"/api/games/improve/{started.json()['id']}").json()
-    assert revision["status"] == "complete"
-    assert revision["game"]["title"] == "Relay at dusk"
-    assert revision["game"]["platforms"] == level["platforms"]
+    rejected = client.get(f"/api/games/improve/{started.json()['id']}", params={"after": 0}).json()
+    assert rejected["status"] == "failed" and "game" not in rejected
+    assert any(entry["kind"] == "error" for entry in rejected["events"])
 
 
 def test_revision_success_and_timeout_leave_original_intact(tmp_path, monkeypatch):

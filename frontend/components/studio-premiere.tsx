@@ -1,5 +1,6 @@
 "use client";
 
+import { STUDIO_NAME } from "@/lib/branding";
 import { Check, Copy, DownloadSimple, Play } from "@phosphor-icons/react";
 import Link from "next/link";
 import { useRef, useState } from "react";
@@ -160,7 +161,7 @@ export function StudioPremiere({ output, sourceUrl, projectId, showBuildLog = tr
           </section>
         </div>
       </div>
-      <footer className="glyph-footer">LINK2REEL / SOURCE TO MOTION</footer>
+      <footer className="glyph-footer">{STUDIO_NAME} / SOURCE TO MOTION</footer>
       {inspecting && (
         <CurtainModal title="Cover thumbnail" onClose={() => setInspecting(false)}>
           {/* eslint-disable-next-line @next/next/no-img-element */}

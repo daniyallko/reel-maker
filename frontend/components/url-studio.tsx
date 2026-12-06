@@ -1,5 +1,6 @@
 "use client";
 
+import { STUDIO_NAME } from "@/lib/branding";
 import { Link as LinkIcon, Play } from "@phosphor-icons/react";
 import { useState } from "react";
 import { createStudioProject, createStudioSample } from "@/lib/api";
@@ -77,7 +78,7 @@ export function UrlStudio({ onProjectCreated }: { onProjectCreated: (id: string)
               <ScrambleIn text="Any link." delay={200} triggered /><br />
               <ScrambleIn text="In motion." delay={500} triggered />
             </h1>
-            <p className="mt-6 max-w-xl text-sm leading-relaxed text-white/60">No uploads. No timeline. Just a URL. LINK2REEL harvests the story, writes the script, and programs every frame.</p>
+            <p className="mt-6 max-w-xl text-sm leading-relaxed text-white/60">No uploads. No timeline. Just a URL. {STUDIO_NAME} harvests the story, writes the script, and programs every frame.</p>
           </div>
         </section>
 

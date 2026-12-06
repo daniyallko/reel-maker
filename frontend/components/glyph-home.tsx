@@ -1,15 +1,18 @@
 "use client";
 
+import { STUDIO_NAME } from "@/lib/branding";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { createStudioInput, createStudioSample, getStudioCapabilities } from "@/lib/api";
-import { createArcade, saveArcade, type ArcadeKind, type ArcadeTheme, type Difficulty } from "@/lib/arcade";
+import type { ArcadeKind, ArcadeTheme, Difficulty } from "@/lib/arcade";
+import { arcadeBuildPath, buildArcade, readGameSources, type BuildEntry } from "@/lib/arcade-build";
 import { gameRequest } from "@/lib/mini-game";
 import { DEFAULT_SETTINGS, SPECIES, type GlyphSettings, type SpeciesKey } from "@/lib/glyph-animals";
 import { GlyphCanvas } from "./glyph-canvas";
 import { GlyphTweaks } from "./glyph-tweaks";
 import { ErrorNote } from "./ui";
+import { GameBuildTerminal } from "./game-build-terminal";
 
 const ACCEPTED_EXTENSIONS = new Set(["pdf", "docx", "txt", "md", "png", "jpg", "jpeg", "webp"]);
 const GAME_EXTENSIONS = new Set(["pdf", "docx", "txt", "md"]);
@@ -27,17 +30,20 @@ export function GlyphHome({ mode = "reel" }: { mode?: "reel" | "game" }) {
   const [searchPublic, setSearchPublic] = useState(true);
   const [capabilities, setCapabilities] = useState<Awaited<ReturnType<typeof getStudioCapabilities>> | null>(null);
   const [pending, setPending] = useState<"url" | "sample" | "game" | null>(null);
-  const [gameKind, setGameKind] = useState<ArcadeKind>("platformer");
+  const [gameKind, setGameKind] = useState<ArcadeKind | "auto" | "racing" | "tactical" | "deck" | "idle">("auto");
   const [difficulty, setDifficulty] = useState<Difficulty>("normal");
   const [world, setWorld] = useState<ArcadeTheme | "auto">("auto");
   const [error, setError] = useState("");
+  const [buildEntries, setBuildEntries] = useState<BuildEntry[]>([]);
+  const [buildStatus, setBuildStatus] = useState<"Building" | "Opening preview" | "Failed">("Building");
+  const building = useRef(false);
   const [thumb, setThumb] = useState({ left: 0, top: 4, width: 0, height: 32 });
   const buttons = useRef<Array<HTMLButtonElement | null>>([]);
   const textarea = useRef<HTMLTextAreaElement>(null);
   const count = useRef<number | undefined>(undefined);
 
   useEffect(() => {
-    if (isGame) { router.prefetch("/arcade/"); return; }
+    if (isGame) { router.prefetch("/game/"); return; }
     let active = true;
     getStudioCapabilities().then((value) => { if (active) setCapabilities(value); }).catch(() => {});
     return () => { active = false; };
@@ -124,37 +130,65 @@ export function GlyphHome({ mode = "reel" }: { mode?: "reel" | "game" }) {
     setFiles(next);
   }
 
+  useEffect(() => {
+    function restoreComposer(event: PageTransitionEvent) {
+      if (!event.persisted) return;
+      building.current = false;
+      setPending(null);
+      setBuildEntries([]);
+    }
+    window.addEventListener("pageshow", restoreComposer);
+    return () => window.removeEventListener("pageshow", restoreComposer);
+  }, []);
+
+  async function startGame(demo = false) {
+    if (building.current) return;
+    building.current = true;
+    setPending("game");
+    setError("");
+    setBuildEntries([]);
+    setBuildStatus("Building");
+    let navigating = false;
+    const log = (stage: string, text: string, error = false) =>
+      setBuildEntries((current) => [...current, { stage, text, at: Date.now(), error }]);
+    try {
+      let target: string;
+      if (demo) {
+        const build = await buildArcade({ kind: gameKind === "run-and-gun" ? "run-and-gun" : "platformer", difficulty: "easy", world,
+          description: "", files: [] }, (entry) => setBuildEntries((current) => [...current, entry]));
+        target = arcadeBuildPath(build.id);
+      } else {
+        log("Sources", "Reading the description and attachments.");
+        const brief = await readGameSources(text, files, (message) => log("Sources", message));
+        const requestKey = Array.from(crypto.getRandomValues(new Uint8Array(16)), (value) => value.toString(16).padStart(2, "0")).join("");
+        log("Queue", "Starting a new Antigravity game build.");
+        const input = { request_key: requestKey, brief, difficulty, preference: gameKind, world };
+        const requestBuild = () => gameRequest<{ id: string }>("builds", input);
+        const { id } = await requestBuild().catch((failure: unknown) => {
+          if (!(failure instanceof TypeError)) throw failure;
+          log("Queue", "Connection interrupted. Reconnecting to this build.");
+          return requestBuild();
+        });
+        target = "/game/?build=" + encodeURIComponent(id);
+      }
+      setBuildStatus("Opening preview");
+      window.location.assign(target);
+      navigating = true;
+    } catch (cause) {
+      if (!demo) log("Build", cause instanceof Error ? cause.message : "The game build failed.", true);
+      setBuildStatus("Failed");
+    } finally {
+      if (!navigating) {
+        building.current = false;
+        setPending(null);
+      }
+    }
+  }
+
   async function submit(event: React.FormEvent) {
     event.preventDefault();
     if ((!text.trim() && !files.length) || pending) return;
-    if (isGame) {
-      setPending("game");
-      setError("");
-      try {
-        const notes = [];
-        let total = text.trim().length;
-        for (const file of files) {
-          let note: string;
-          if (/\.(txt|md)$/i.test(file.name)) note = new TextDecoder("utf-8", { fatal: true }).decode(await file.arrayBuffer());
-          else {
-            const body = new FormData();
-            body.append("file", file);
-            ({ text: note } = await gameRequest<{ text: string }>("document", body));
-          }
-          if (!note.trim()) throw Error("The attachment contains no readable text.");
-          total += note.trim().length + 1;
-          if (total > 30000) throw Error("Keep your description and source text within 30,000 characters.");
-          notes.push(note.trim());
-        }
-        const brief = [text.trim(), ...notes].filter(Boolean).join("\n");
-        saveArcade(createArcade(gameKind, difficulty, world, brief), brief);
-        router.push("/arcade/");
-      } catch (cause) {
-        setError(cause instanceof Error ? cause.message : "Your game could not be started.");
-        setPending(null);
-      }
-      return;
-    }
+    if (isGame) { await startGame(); return; }
     if (capabilities?.attachments === false && files.length) {
       setError("The selected AI provider accepts a text brief. Remove the files to continue.");
       return;
@@ -180,14 +214,10 @@ export function GlyphHome({ mode = "reel" }: { mode?: "reel" | "game" }) {
   }
 
   async function sample() {
+    if (isGame) { await startGame(true); return; }
     setPending("sample");
     setError("");
     try {
-      if (isGame) {
-        saveArcade(createArcade(gameKind, "easy", world), "");
-        router.push("/arcade/");
-        return;
-      }
       const project = await createStudioSample();
       router.push(`/project/?id=${encodeURIComponent(project.id)}`);
     } catch (cause) {
@@ -227,7 +257,7 @@ export function GlyphHome({ mode = "reel" }: { mode?: "reel" | "game" }) {
 
       <main className="glyph-stage">
         <div className="hero-copy">
-          <p className="hero-eyebrow">LINK2REEL / {isGame ? "2D GAME STUDIO" : "CINEMATIC STORY STUDIO"}</p>
+          <p className="hero-eyebrow">{STUDIO_NAME} / {isGame ? "2D GAME STUDIO" : "CINEMATIC STORY STUDIO"}</p>
           <h1>Your story. <span>{isGame ? "Make it playable." : "Cut like a film."}</span></h1>
           <p>{isGame ? "Turn an idea or a document into a playable 2D adventure." : "Links, ideas, PDFs, and images become cinematic vertical reels with narration, motion, and a finished press kit."}</p>
           {isGame ? <nav className="arcade-home-links" aria-label="Studio links"><Link href="/projects/">Projects</Link><Link href="/reels/">Reel Studio</Link><Link href="/puzzles/">Puzzle Games</Link></nav> :
@@ -269,7 +299,7 @@ export function GlyphHome({ mode = "reel" }: { mode?: "reel" | "game" }) {
           </label>}</>}
 
           {isGame ? <div className="composer-selects">
-            <label>Game mode<select value={gameKind} onChange={(event) => setGameKind(event.target.value as ArcadeKind)}><option value="platformer">Platformer</option><option value="run-and-gun">Run and gun</option></select></label>
+            <label>Game mode<select value={gameKind} onChange={(event) => setGameKind(event.target.value as ArcadeKind | "auto" | "racing" | "tactical" | "deck" | "idle")}><option value="auto">From description</option><option value="platformer">Platformer</option><option value="run-and-gun">Run and gun</option><option value="racing">Racing</option><option value="tactical">Tactical arena</option><option value="deck">Deck battle</option><option value="idle">Idle game</option></select></label>
             <label>Difficulty<select value={difficulty} onChange={(event) => setDifficulty(event.target.value as Difficulty)}><option value="easy">Easy</option><option value="normal">Normal</option><option value="hard">Hard</option></select></label>
             <label>World<select value={world} onChange={(event) => setWorld(event.target.value as ArcadeTheme | "auto")}><option value="auto">From description</option><option value="forest">Forest</option><option value="cavern">Cavern</option><option value="sky">Sky</option></select></label>
           </div> : <div className="composer-selects">
@@ -298,14 +328,16 @@ export function GlyphHome({ mode = "reel" }: { mode?: "reel" | "game" }) {
             </label>
           </div>}
 
+          {isGame && <p className="provider-notice">Antigravity designs and playtests a new game with original art and sound.</p>}
           <div className="composer-actions">
             <button type="submit" className="send-button" disabled={!hasSource || pending !== null}>{isGame ? pending === "game" ? "Building your level…" : "Create game" : pending === "url" ? "Building your film…" : "Create my film"}</button>
           </div>
-          {pending && <p className="composer-status" role="status">{isGame ? "Opening your level…" : pending === "sample" ? "Loading the portfolio reel…" : "Starting the studio…"}</p>}
+          {isGame && buildEntries.length > 0 && <GameBuildTerminal entries={buildEntries} status={buildStatus} />}
+          {!isGame && pending && <p className="composer-status" role="status">{pending === "sample" ? "Loading the portfolio reel…" : "Starting the studio…"}</p>}
           {error && <ErrorNote>{error}</ErrorNote>}
         </form>
         <section className="demo-premiere" aria-label={isGame ? "Game demo" : "Portfolio demo"}>
-          <div><span>{isGame ? "DEMO LEVEL" : "FEATURED REEL"}</span><p>{isGame ? "Try an original level in the selected game mode." : "See how a CV and portfolio become a cinematic engineering story."}</p></div>
+          <div><span>{isGame ? "DEMO LEVEL" : "FEATURED REEL"}</span><p>{isGame ? "Try a short arcade sample." : "See how a CV and portfolio become a cinematic engineering story."}</p></div>
           <button type="button" onClick={sample} disabled={pending !== null}>{isGame ? "Play demo" : "Watch portfolio demo"}</button>
         </section>
       </main>
