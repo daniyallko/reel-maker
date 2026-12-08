@@ -13,9 +13,9 @@ STAGE_SKILLS = {
     "export_review": ("reel-review",),
     "game_arcade_design": ("game-maker", "game-world-building", "game-mechanics", "game-level-design", "game-polish", "game-playtest"),
     "game_improve": ("game-maker", "game-mechanics", "game-playtest"),
-    "game_race_design": ("original-racing",),
-    "game_scenario_design": ("original-scenario",),
-    "game_original_design": ("game-maker", "original-world", "original-mechanics", "original-level-design", "original-assets", "game-playtest"),
+    "game_blueprint": ("game-blueprint",),
+    "game_studio": ("game-studio-html5",),
+    "game_visual_critic": ("game-visual-critic",),
 }
 
 
