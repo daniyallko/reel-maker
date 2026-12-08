@@ -6,21 +6,21 @@ Date: 2026-12-08
 
 Replace Prompt Arcade's template-filled game compiler pipeline (`original_games`) with an **Autonomous Agentic Game Studio** powered by tool-enabled Antigravity CLI (`agy`) sessions, real headless Playwright Chromium playtesting, and multimodal screenshot critique (`_acp`). The goal is generating bespoke, polished, responsive, high-craft browser games tailored to any user brief or attached document, verified end-to-end before delivery.
 
-This design supersedes the earlier structured-engine upgrade draft and implements **Option 1**: route all new Prompt Arcade builds through the Autonomous Game Studio, while keeping existing saved `version: 2` original drafts/shares, `/arcade/` demo levels, and `/puzzles/` educational games working cleanly.
+This design supersedes the earlier structured-engine upgrade draft and implements **Option 1 without legacy v2 backward compatibility**: completely remove the legacy template compilers, fixed runtimes, old shape/grid skills, dual schemas, and coordinate editors from `original_games` so 100% of token budget, prompts, schemas, and frontend focus go strictly into generating the best possible standalone HTML5 games. `/arcade/` demo levels and `/puzzles/` educational games remain untouched on their own routes.
 
 ## Goals & Priorities
 
 - **Maximum game quality first:** Optimize architecture for visual craft, responsive 60 FPS gameplay, rich sound/music, cohesive mechanics, and creative freedom across 2D, WebGL2, and 3D experiences.
+- **Zero legacy bloat:** Delete `compiler.py`, `scenarios.py`, `racing.py`, `assets.py`, `validate.mjs`, legacy `.mjs` tile/scenario/race runtimes, legacy `original-*` prompt skills, `v2` schemas, `phash` sprite rejection, and legacy canvas/coordinate editors cleanly so zero contradictory rules or dual-format branches pollute the codebase or prompts.
 - **True background engineering loop:** Let Antigravity plan, author modular code in a build workspace, execute headless Playwright and Node checks, inspect screenshots, and fix issues iteratively before delivery.
 - **Zero broken builds:** Enforce an independent backend Playwright Chromium + `_acp` visual critic gate (with automatic polish/repair cycles) inside the exact sandboxed iframe conditions used in production.
 - **100% self-contained games:** Inline all game code, procedural/vector/canvas assets, audio synthesis, and optional bundled vendor libraries (`three`) into a single portable HTML document with zero external CDN requests.
-- **AI-directed iteration:** Replace coordinate/lap form editors on new builds with prompt-based **"Edit with AI"** revisions verified by the same QA pipeline.
-- **Backward compatibility:** Preserve `version: 2` (`rooms`, `race`, `scenario`) schema validation, players, saved drafts, and share links in `games.sqlite3`.
+- **AI-directed iteration:** Use prompt-based **"Edit with AI"** revisions verified by the same QA pipeline instead of coordinate/lap forms.
 
 ## Non-Goals
 
+- Preserving backward compatibility, players, or editors for old `version: 2` (`rooms`, `race`, `scenario`) `original_games` builds, saved drafts, or share links (old `v2` rows return `404` / clean incompatible notice rather than carrying dead code).
 - Real-time multiplayer networking or server-hosted game lobbies in this iteration.
-- Preserving form-based tile-coordinate/lap editing for new `version: 3` bespoke HTML5 builds (users iterate with prompts instead).
 - Migrating or removing `/puzzles/` (`GameSpec`) or `/arcade/` (`ArcadeLevel` demo).
 
 ---
@@ -32,7 +32,7 @@ Every build on `/` (`mode="game"`) flows through four background stages orchestr
 1. **Game Architect (`Plan` stage):** `AntigravityProvider` expands the brief, uploaded attachments, genre hint, difficulty, and world aesthetic into a concrete `GameBlueprint` (no `unsupported` rejections for ambitious genres).
 2. **Agentic Workspace Engineer (`Build & Self-Test` stage):** `AntigravityProvider` runs an interactive workspace session (`agy --mode auto --dangerously-skip-permissions`) in a temporary build directory stocked with `blueprint.json`, the reusable `runtime-kit/`, optional local `vendor/`, craft skill prompts, and a local Playwright smoke runner. Antigravity writes modular game code, runs tests in headless Chromium, inspects screenshots, and fixes bugs/feel before bundling a standalone `dist/index.html`.
 3. **Independent QA & Multimodal Visual Critic (`Playtest` + `Visual Critic` stages):** Python wraps the bundled `dist/index.html` inside the production `<iframe sandbox="allow-scripts">` harness under `configure_offline_page`, runs automated behavioral/runtime assertions, captures gameplay keyframe screenshots into a contact sheet, and submits them to an independent `_acp(..., pictures=...)` visual review. Failing checks feed exact stack traces and annotated screenshots back into the agent workspace for targeted polish/repair loops.
-4. **Package & Sandboxed Delivery (`Package` stage):** Python captures a clean preview thumbnail, saves a `Package` (`version: 3`, `Html5Package`) record to `games.sqlite3`, and serves it in a full-stage iframe player with focus capture, mute bridge, fullscreen, restart, save, share, and `"Edit with AI"`.
+4. **Package & Sandboxed Delivery (`Package` stage):** Python captures a clean preview thumbnail, saves a `Package` (`version: 3`) record to `games.sqlite3`, and serves it in a full-stage iframe player with focus capture, mute bridge, fullscreen, restart, save, share, and `"Edit with AI"`.
 
 ---
 
@@ -111,11 +111,12 @@ Never rely solely on the builder agent's own self-report. Python independently r
 3. **Auto-Polish / Repair Cycle:**
    - If either Playwright or `_acp` fails, Python passes the structured failure report (console stack traces, frozen frame diff metrics, critic `issues` list) plus `qa-sheet.png` back into an `agy` repair turn in the same preserved workspace (`checkpoint` / `build_dir` kept across repair cycles up to `game_studio_repair_rounds`, default `2`), re-bundles, and re-runs both gates before completing.
 
-### 5. Data Model, Storage, Editing & Compatibility
+### 5. Data Model, Storage, Editing & Legacy Cleanup
 
 - **`backend/app/original_games/spec.py`:**
-  - Add `ControlBinding` (`label: str`, `keys: str`) and `QASummary` (`verified_frames: int`, `console_errors: int`, `canvas_changed: bool`, `critic_scores: dict[str, int]`, `repair_rounds: int`).
-  - Add `Html5Package(Contract)`:
+  - Delete all legacy `v2` models (`Shape`, `Artwork`, `AudioDesign`, `Section`, `Location`, `GameDesign`, `Entity`, `Room`, `TrackPoint`, `TrackSector`, `CarIdea`, `Rival`, `RaceCar`, `RaceSpec`, `ScenarioCard`, `ScenarioSpec`, `Asset`, `Position`, `GameEdit`, `SceneResponse`, `DesignResponse`, `RaceDesignResponse`, `ScenarioDesignResponse`).
+  - Add `ControlBinding` (`label: str`, `keys: str`), `QASummary` (`verified_frames: int`, `console_errors: int`, `canvas_changed: bool`, `critic_scores: dict[str, int]`, `repair_rounds: int`), `GameBlueprint`, `BuildArtifact`, and `VisualCritique`.
+  - Redefine `Package(Contract)` as a single clean HTML5 game package:
     - `version: Literal[3] = 3`
     - `kind: Literal["original"] = "original"`
     - `build_id: str`
@@ -125,26 +126,29 @@ Never rely solely on the builder agent's own self-report. Python independently r
     - `thumbnail_url: Annotated[str, Field(min_length=24, max_length=500_000)]`
     - `qa_summary: QASummary`
     - `sound: bool = True`, `music_volume: int = Field(default=65, ge=0, le=100)`
-  - Redefine `Package = Annotated[LegacyPackage | Html5Package, Field(discriminator="version")]` (renaming existing `version: Literal[2]` `Package` model to `LegacyPackage`).
-  - Add `Html5ReviseRequest(Contract)`: `base_revision: int = Field(ge=1)`, `instructions: Annotated[str, Field(min_length=3, max_length=8000)]`, `request_key: Annotated[str, Field(pattern=r"^[a-f0-9]{32}$")]`.
-- **`backend/app/original_games/storage.py` & `routes.py`:**
+  - Add `ReviseRequest(Contract)`: `base_revision: int = Field(ge=1)`, `instructions: Annotated[str, Field(min_length=3, max_length=8000)]`, `request_key: Annotated[str, Field(pattern=r"^[a-f0-9]{32}$")]`.
+- **`backend/app/original_games/` module cleanup:**
+  - Delete `assets.py`, `compiler.py`, `racing.py`, `racing_runtime.mjs`, `racing_runtime.d.mts`, `runtime.mjs`, `runtime.d.mts`, `scenarios.py`, `scenario_runtime.mjs`, `scenario_runtime.d.mts`, `validate.mjs`, and `backend/app/studio/skills/original-*`.
+  - Add focused modules: `studio_kit.py` (workspace preparation + `runtime-kit.js` / local `vendor/`), `bundler.py` (deterministic inline bundler + CSP/no-CDN validation), and `qa_runner.py` (headless Playwright behavioral verification + thumbnail/contact sheet capture).
+- **`backend/app/original_games/storage.py`, `routes.py` & `games.py`:**
   - Raise `storage.complete(...)` max JSON size cap from `1_800_000` to `5_500_000` bytes cleanly to fit bundled 2D/3D self-contained games + thumbnail data URL.
-  - Skip legacy pixel-hash (`phash <= 5`) rejection for `version: 3` packages (keep lightweight duplicate `build_id` / transaction checks).
-  - Preserve all existing endpoints (`/api/games/builds*`, `/api/games/original/drafts/{id}`, `/api/games/original/share`, `/api/games/published/{id}`) seamlessly via the discriminated `Package` union.
+  - Remove legacy `phash <= 5` sprite novelty checks (`distance`, `asset_too_close`, `check_novelty`, `recent_worlds`, `game_novelty` writes) and `is_racing` special cases from `storage.py`.
+  - Remove `PUT /api/games/original/drafts/{draft_id}` (`edit_build`) and stale `unsupported`/`unsupported_race` checks. Return a clean `404` if a stored legacy `v2` row fails `Package` validation.
+  - Preserve `/api/games/builds*`, `/api/games/original/share`, `/api/games/drafts/{id}`, and `/api/games/published/{id}` seamlessly on the single `Package` schema.
   - Add `POST /api/games/original/drafts/{draft_id}/revise` (status `202`), returning `{"id": build_id}` (matching `/api/games/builds`):
-    - Validates draft ownership (`kind == "original"`), verifies the target revision (`base_revision == draft["current"]`) parses as `Html5Package` (`version == 3`, rejecting `version: 2` cleanly with `422` if sent here, since `v2` uses the existing `PUT /original/drafts/{id}` endpoint), and queues an internal server-populated `game_builds` job storing `revision_context = {"draft_id": draft_id, "base_revision": base_revision, "instructions": ...}` inside the initial build checkpoint (never accepted directly from public `POST /api/games/builds`).
-    - When a revision build finishes `complete` in `worker.py` / `storage.py`, if `draft_id` matches and `current == base_revision` (failing cleanly on `409`/conflict if concurrently modified), automatically inserts `Revision N+1` into `game_draft_versions`, updates `game_drafts.current` & `title`, and links `game_builds.draft = draft_id`.
+    - Validates draft ownership (`kind == "original"`), parses the target revision (`base_revision == draft["current"]`) as `Package`, and queues an internal server-populated `game_builds` job storing `revision_context = {"draft_id": draft_id, "base_revision": base_revision, "instructions": ...}` inside the initial build checkpoint (never accepted directly from public `POST /api/games/builds`).
+    - When a revision build finishes `complete` in `worker.py` / `storage.py`, if `draft_id` matches and `current == base_revision` (failing cleanly on conflict if concurrently modified), automatically inserts `Revision N+1` into `game_draft_versions`, updates `game_drafts.current` & `title`, and links `game_builds.draft = draft_id`.
   - Register `/api/games/original/drafts/*/revise` in `backend/app/admission.py` (`UploadBodyLimit`: `128 * 1024`) and `backend/app/main.py` (`generation` quota check).
 
 ### 6. Frontend UI & Player Experience
 
-- **`frontend/lib/original-game.ts` & `frontend/components/original-game-studio.tsx`:**
-  - Model discriminated union `OriginalGame = LegacyOriginalGame | Html5OriginalGame` (`version: 2 | 3`).
-  - Route `version === 2` builds/drafts/shares to legacy `OriginalGamePlayer`, `RacingPlayer`, `ScenarioPlayer` + legacy editor unchanged.
-  - Route `version === 3` builds/drafts/shares to new `Html5GamePlayer`:
-    - Responsive 16:9 arcade frame rendering `<iframe sandbox="allow-scripts" allow="fullscreen; autoplay" srcDoc={game.html} title={game.title} />`.
-    - Interactive control bar: Focus/Play prompt overlay if unfocused (so arrow/space keys play the game instead of scrolling the browser), **Restart**, **Sound Mute/Unmute** (`iframe.contentWindow.postMessage({ type: "STUDIO_MUTE", muted }, "*")` plus UI state), **Fullscreen** (`requestFullscreen()`), Controls popover/bar listing `game.controls`, and QA verification badge (`Playwright + Visual QA verified`).
-  - **Prompt-Based `"Edit with AI"` Panel (`Html5RevisionEditor` on saved `v3` drafts):**
+- **Frontend cleanup & `frontend/lib/original-game.ts`:**
+  - Delete `frontend/components/original-game-player.tsx`, `racing-player.tsx`, `scenario-player.tsx`, `frontend/lib/racing-render.ts`, and remove coordinate/lap editing forms from `original-game-studio.tsx`.
+  - Simplify `OriginalGame` in `frontend/lib/original-game.ts` to the single standalone HTML5 game contract (`version: 3`, `html`, `thumbnail_url`, `controls`, `qa_summary`, `genre`, `sound`, `music_volume`).
+- **`frontend/components/html5-game-player.tsx` & `original-game-studio.tsx`:**
+  - Render builds, saved drafts, and shared games in a single responsive 16:9 arcade frame (`Html5GamePlayer`) using `<iframe sandbox="allow-scripts" allow="fullscreen; autoplay" srcDoc={game.html} title={game.title} />`.
+  - Interactive control bar: Focus/Play prompt overlay if unfocused (so arrow/space keys play the game instead of scrolling the browser), **Restart**, **Sound Mute/Unmute** (`iframe.contentWindow.postMessage({ type: "STUDIO_MUTE", muted }, "*")` plus UI state), **Fullscreen** (`requestFullscreen()`), Controls guide listing `game.controls`, and QA verification summary (`Playwright + Visual QA verified`).
+  - **Prompt-Based `"Edit with AI"` Panel (`Html5RevisionEditor` on saved drafts):**
     - Allows entering improvement instructions (e.g., *"Add a second weapon mode, boost jump responsiveness, and add boss health bar phases"*).
     - Submits `POST /api/games/original/drafts/{id}/revise`, receives `{"id": build_id}`, polls `GET /api/games/builds/{build_id}` inline to stream live `GameBuildTerminal` logs right in `/game/?draft=<id>`, and calls `reload()` automatically on completion to switch seamlessly to the new saved revision (`Revision N`).
 - **`frontend/components/glyph-home.tsx`:**
@@ -161,11 +165,11 @@ Never rely solely on the builder agent's own self-report. Python independently r
   - Note concurrency: `request_lane` (`Semaphore(1)`) continues serializing `agy` CLI executions safely so concurrent workers or Reel Studio jobs do not overload VM RAM/CPU.
 - **Test Plan:**
   - **Backend (`pytest -q`):**
-    - Schema validation for `LegacyPackage` (`version: 2`) and `Html5Package` (`version: 3`) + backward compatibility of saved `v2` drafts/shares.
+    - Schema validation for single HTML5 `Package` (`version: 3`), `GameBlueprint`, `BuildArtifact`, and `VisualCritique`.
     - `bundle_game_html()` tests verifying local relative scripts/styles inline cleanly, outside-workspace traversals fail, and external CDN `http://` URLs are rejected.
     - Real Playwright unit test verifying `qa_runner.verify_game_html()` catches: console errors, uncaught exceptions, network leaks, frozen canvas, and unguarded `localStorage` `SecurityError` inside `sandbox="allow-scripts"`, while passing well-formed canvas games.
-    - Worker/route integration tests covering mocked `run_game_studio` + failing-then-passing QA repair loop + draft save + `"Edit with AI"` `revise` endpoint + optimistic concurrency `409` handling.
+    - Worker/route integration tests covering mocked `run_game_studio` + failing-then-passing QA repair loop + draft save + `"Edit with AI"` `revise` endpoint + optimistic concurrency conflict handling.
   - **Frontend (`vitest run`, `npm run typecheck`, `CLOUDFLARE_PAGES=1 npm run build`):**
-    - Component tests for `Html5GamePlayer` (`srcDoc` iframe sandbox attributes, fullscreen/restart/mute postMessage, legacy `v2` dispatch), `"Edit with AI"` revision submission, and `GameBuildTerminal` stage labels.
+    - Component tests for `Html5GamePlayer` (`srcDoc` iframe sandbox attributes, fullscreen/restart/mute postMessage), `"Edit with AI"` revision submission, and `GameBuildTerminal` stage labels.
   - **Live End-to-End Integration:**
     - Run live Oracle/local E2E verification with real `agy` + Playwright Chromium building diverse prompts (e.g., 2D action platformer, top-down shooter, 3D WebGL experience) and verifying end-to-end playability through Next UI -> FastAPI -> worker -> iframe.
