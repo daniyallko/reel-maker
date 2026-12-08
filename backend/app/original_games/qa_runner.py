@@ -1,0 +1,201 @@
+"""Independent production-sandboxed Playwright behavioral QA, thumbnail, and contact-sheet builder."""
+import asyncio
+import base64
+import html as html_lib
+import io
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from PIL import Image, ImageChops, ImageDraw, ImageStat
+from playwright.async_api import async_playwright
+
+from app.original_games.spec import QAControlAction
+from app.studio.urls import configure_offline_page
+
+CHROMIUM_ARGS = [
+    "--use-gl=angle",
+    "--use-angle=swiftshader",
+    "--enable-webgl",
+    "--ignore-gpu-blocklist",
+]
+
+
+@dataclass
+class QAReport:
+    passed: bool
+    issues: list[str] = field(default_factory=list)
+    console_errors: int = 0
+    canvas_changed: bool = False
+    verified_frames: int = 0
+    contact_sheet_path: Path = field(default_factory=Path)
+    thumbnail_data_url: str = ""
+    qa_snapshots: list[dict] = field(default_factory=list)
+
+
+def _image_metrics(path_a: Path, path_b: Path) -> tuple[float, float]:
+    with Image.open(path_a) as img_a, Image.open(path_b) as img_b:
+        w, h = img_a.size
+        pad_x, pad_y = min(24, w // 12), min(24, h // 12)
+        box = (pad_x, pad_y, w - pad_x, h - pad_y)
+        rgb_a = img_a.convert("RGB").crop(box).resize((320, 180))
+        rgb_b = img_b.convert("RGB").crop(box).resize((320, 180))
+        detail = max(ImageStat.Stat(rgb_b).stddev)
+        diff = max(ImageStat.Stat(ImageChops.difference(rgb_a, rgb_b)).mean)
+        return detail, diff
+
+
+def _build_contact_sheet_and_thumb(frames: list[tuple[str, Path]], out_dir: Path) -> tuple[Path, str]:
+    sheet = Image.new("RGB", (1280, 720), "#0a0f18")
+    draw = ImageDraw.Draw(sheet)
+    for index, (label, path) in enumerate(frames[:4]):
+        with Image.open(path) as img:
+            tile = img.convert("RGB").resize((640, 360), Image.Resampling.LANCZOS)
+        x = (index % 2) * 640
+        y = (index // 2) * 360
+        sheet.paste(tile, (x, y))
+        draw.rectangle([x + 12, y + 10, x + 190, y + 34], fill="#090d14")
+        draw.text((x + 20, y + 15), label, fill="#8fe7d2")
+    sheet_path = out_dir / "qa-sheet.png"
+    sheet.save(sheet_path, "PNG")
+
+    thumb_src = frames[min(2, len(frames) - 1)][1]
+    with Image.open(thumb_src) as thumb_img:
+        thumb = thumb_img.convert("RGB").resize((960, 540), Image.Resampling.LANCZOS)
+        buf = io.BytesIO()
+        thumb.save(buf, "JPEG", quality=82)
+    thumb_url = "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
+    return sheet_path, thumb_url
+
+
+def _host_document(game_html: str) -> str:
+    escaped = html_lib.escape(game_html, quote=True)
+    return (
+        "<!doctype html><html><head><style>html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:#080b12;}"
+        "iframe{width:100%;height:100%;border:0;display:block;}</style></head>"
+        f"<body><iframe id='game-frame' sandbox='allow-scripts' allow='fullscreen; autoplay' srcdoc=\"{escaped}\"></iframe></body></html>"
+    )
+
+
+async def _drive_scenario(page, frame, action: QAControlAction):
+    if action.action == "click_center":
+        await page.mouse.click(640, 360)
+    elif action.action == "click_start":
+        btn = frame.locator("button:has-text('Start'), button:has-text('Play'), [data-action='start']").first
+        if await btn.count():
+            await btn.click()
+        else:
+            await page.mouse.click(640, 360)
+    elif action.action == "pointer_move":
+        await page.mouse.move(460, 300)
+        await page.mouse.down()
+        await page.mouse.move(820, 420, steps=6)
+        await page.mouse.up()
+    elif action.action == "key" and action.key:
+        await page.keyboard.down(action.key)
+        await page.wait_for_timeout(action.hold_ms)
+        await page.keyboard.up(action.key)
+        return
+    await page.wait_for_timeout(min(600, action.hold_ms))
+
+
+async def verify_game_html(
+    game_html: str,
+    work_dir: Path,
+    scenarios: list[QAControlAction] | None = None,
+    *,
+    deadline_seconds: float = 45.0,
+) -> QAReport:
+    qa_dir = work_dir / ".qa"
+    qa_dir.mkdir(parents=True, exist_ok=True)
+    issues: list[str] = []
+    console_errors: list[str] = []
+    frames: list[tuple[str, Path]] = []
+    snapshots: list[dict] = []
+
+    steps = list(scenarios or [
+        QAControlAction(action="click_start", hold_ms=250),
+        QAControlAction(action="key", key="Enter", hold_ms=150),
+        QAControlAction(action="key", key="ArrowRight", hold_ms=320),
+        QAControlAction(action="key", key="Space", hold_ms=200),
+    ])
+
+    async with asyncio.timeout(deadline_seconds), async_playwright() as playwright:
+        browser = await playwright.chromium.launch(args=CHROMIUM_ARGS)
+        server = None
+        try:
+            page = await browser.new_page(viewport={"width": 1280, "height": 720}, service_workers="block")
+            server = await configure_offline_page(page, qa_dir)
+            page.on("pageerror", lambda err: console_errors.append(f"pageerror: {err}"))
+            page.on("console", lambda msg: console_errors.append(f"console.error: {msg.text}") if msg.type == "error" else None)
+            await page.set_content(_host_document(game_html), wait_until="load")
+            await page.wait_for_timeout(350)
+
+            iframe_el = page.locator("#game-frame")
+            frame = page.frame_locator("#game-frame")
+            p1 = qa_dir / "01-title.png"
+            await iframe_el.screenshot(path=str(p1))
+            frames.append(("01 Title", p1))
+
+            box = await frame.locator("canvas, svg, main, body").first.bounding_box()
+            if not box or box["width"] < 200 or box["height"] < 150:
+                issues.append("Game render surface is missing or collapsed.")
+
+            await _drive_scenario(page, frame, steps[0])
+            p2 = qa_dir / "02-start.png"
+            await iframe_el.screenshot(path=str(p2))
+            frames.append(("02 Start", p2))
+
+            for step in steps[1:]:
+                await _drive_scenario(page, frame, step)
+                await page.wait_for_timeout(120)
+
+            p3 = qa_dir / "03-active.png"
+            await iframe_el.screenshot(path=str(p3))
+            frames.append(("03 Active", p3))
+
+            await page.mouse.click(640, 360)
+            await page.keyboard.down("KeyD")
+            await page.wait_for_timeout(250)
+            await page.keyboard.up("KeyD")
+            await page.keyboard.press("KeyR")
+            await page.wait_for_timeout(200)
+            p4 = qa_dir / "04-action.png"
+            await iframe_el.screenshot(path=str(p4))
+            frames.append(("04 Restart / Late", p4))
+
+            child_frame = page.frames[-1] if len(page.frames) > 1 else page.main_frame
+            try:
+                snap = await child_frame.evaluate("() => globalThis.__GAME_QA__?.snapshot?.() ?? null")
+                if isinstance(snap, dict):
+                    snapshots.append(snap)
+            except Exception:
+                pass
+        finally:
+            if server is not None:
+                server.close()
+            await browser.close()
+
+    detail_start, diff_start = _image_metrics(frames[0][1], frames[1][1])
+    detail_active, diff_active = _image_metrics(frames[0][1], frames[2][1])
+    detail_late, diff_late = _image_metrics(frames[1][1], frames[2][1])
+    max_detail = max(detail_start, detail_active, detail_late)
+    canvas_changed = max(diff_start, diff_active, diff_late) > 0.35
+
+    if max_detail < 2.0:
+        issues.append("Rendered game viewport appears blank or flat across frames.")
+    if not canvas_changed:
+        issues.append("Game visuals remained frozen and did not respond to simulated player input.")
+    if console_errors:
+        issues.extend(console_errors[:5])
+
+    sheet_path, thumb_url = await asyncio.to_thread(_build_contact_sheet_and_thumb, frames, qa_dir)
+    return QAReport(
+        passed=not issues,
+        issues=issues,
+        console_errors=len(console_errors),
+        canvas_changed=canvas_changed,
+        verified_frames=len(frames),
+        contact_sheet_path=sheet_path,
+        thumbnail_data_url=thumb_url,
+        qa_snapshots=snapshots,
+    )
