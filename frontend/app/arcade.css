@@ -91,51 +91,17 @@
   .game-studio .mg-header nav { flex-wrap:wrap; justify-content:flex-end; gap:4px 10px; }
 }
 
-.original-workspace { width: min(100% - 32px, 1040px); }
-.original-player { overflow: hidden; background: #10151c; border: 1px solid #344254; border-radius: 12px; color: #edf2fb; }
-.original-player canvas { display: block; width: 100%; height: auto; background: #0a1118; image-rendering: pixelated; }
-.original-player canvas:focus-visible { outline: 3px solid #8fe7d2; outline-offset: -3px; }
-.original-player-hud, .original-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; padding: 10px 14px; }
-.original-player-hud strong { margin-right: auto; }
-.original-game-message, .original-control-help { margin: 8px 14px; }
-.original-control-help { color: #b8c7db; font-size: .82rem; }
-.original-controls button { border: 1px solid #506174; border-radius: 7px; padding: 7px 10px; min-height: 42px; touch-action: none; }
-.original-controls button:focus-visible { outline: 2px solid #8fe7d2; }
-.original-editor fieldset { display: grid; gap: 12px; min-width: 0; }
-.original-position { display: grid; grid-template-columns: minmax(100px, 1fr) 100px 100px; gap: 6px; align-items: end; }
+.original-workspace { width: min(100% - 32px, 1120px); }
 .original-revision-field { display: block; margin: 12px 0; }
-.original-asset-preview { display: block; max-width: 100%; image-rendering: pixelated; margin-top: 12px; }
-
-.racing-dashboard { display: grid; grid-template-columns: minmax(140px, 2fr) repeat(4, minmax(57px, 1fr)); gap: 12px; padding: 14px 18px; }
-.racing-dashboard div { display: grid; gap: 2px; align-content: center; }
-.racing-dashboard strong { font-size: clamp(1rem, 3vw, 1.42rem); font-variant-numeric: tabular-nums; }
-.racing-dashboard span, .race-garage-grid span, .racing-details li span + span { color: #b8c7db; font-size: .83rem; }
-.racing-player canvas { image-rendering: auto; }
-.race-garage { min-width: 0; margin: 14px 18px 8px; padding: 0; border: 0; }
-.race-garage legend { padding-bottom: 8px; font-weight: 650; }
-.race-garage-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(124px, 1fr)); gap: 8px; }
-.race-garage-grid button { display: grid; justify-items: start; align-content: start; gap: 2px; text-align: left; padding: 8px 12px 11px; border: 1px solid #395365; border-radius: 8px; background: #17252f; }
-.race-garage-grid button[aria-pressed="true"] { border-color: #8be1d0; background: #24413f; }
-.race-garage-grid button:focus-visible { outline: 2px solid #8be1d0; outline-offset: 2px; }
-.race-garage-grid img { height: 47px; width: 47px; object-fit: contain; }
-.racing-controls select { background: #17252f; padding: 6px; border-radius: 6px; }
-.racing-details, .racing-finish { margin: 8px 18px 15px; }
-.racing-details ol { list-style: decimal; margin: 8px 0 8px 22px; padding: 0; }
-.racing-details li { padding: 5px 0 5px 6px; border-bottom: 1px solid #243544; }
-.racing-details li span + span { float: right; padding-left: 8px; }
-.racing-details .original-control-help { margin-left: 0; }
-.racing-finish { font-size: 1.12rem; font-weight: 650; color: #8be1d0; }
-@media (max-width: 530px) {
-  .racing-dashboard { grid-template-columns: repeat(4, 1fr); padding: 10px 12px; gap: 8px; }
-  .racing-dashboard div:first-child { grid-column: 1 / -1; }
-  .racing-drive-controls { gap: 6px; }
-  .racing-drive-controls button { flex: 1 1 65px; }
-}
-
-.scenario-player canvas { max-width: 800px; margin: auto; touch-action: none; }
-.scenario-workbench { display: flex; align-items: flex-start; flex-wrap: wrap; gap: 18px; padding: 18px; align-content: start; min-height: 180px; background: #172530; }
-.scenario-workbench img { width: 176px; max-width: 100%; }
-.scenario-workbench button { margin: 5px 6px 0 0; padding: 8px 10px; border: 1px solid #506174; border-radius: 7px; }
-.scenario-hand { display: flex; flex-wrap: wrap; gap: 6px; }
-.scenario-hand button { display: grid; gap: 3px; text-align: left; }
-.scenario-hand button span { color: #b8c7db; font-size: .78rem; }
+.original-control-help { color: #b8c7db; font-size: .82rem; margin: 8px 14px; }
+.html5-player { display: grid; gap: 12px; }
+.html5-stage { position: relative; aspect-ratio: 16 / 9; border-radius: 14px; overflow: hidden; background: #070b12; border: 1px solid #344254; box-shadow: 0 18px 42px #0007; }
+.html5-frame { width: 100%; height: 100%; border: 0; display: block; background: #070b12; }
+.html5-focus-pill { position: absolute; right: 12px; bottom: 12px; font-size: 12px !important; min-height: 32px !important; opacity: 0.9; }
+.html5-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.html5-qa-badge { margin-left: auto; color: #9cdac8; font: 500 12px "Geist Mono", monospace; }
+.html5-controls-list { display: flex; flex-wrap: wrap; gap: 8px 16px; list-style: none; padding: 10px 14px; margin: 0; border-radius: 10px; background: #101624; border: 1px solid #ffffff1c; font-size: 13px; }
+.html5-controls-list strong { color: #dce8fc; }
+.html5-controls-list span { color: #aab7cc; }
+.html5-revise fieldset { display: grid; gap: 12px; }
+.html5-revise textarea { width: 100%; box-sizing: border-box; border: 1px solid #ffffff2b; border-radius: 8px; padding: 9px 11px; background: #0e101a; color: #e6e6e6; font: 400 14px Geist, sans-serif; }

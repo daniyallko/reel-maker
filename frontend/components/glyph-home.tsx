@@ -5,7 +5,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { createStudioInput, createStudioSample, getStudioCapabilities } from "@/lib/api";
-import type { ArcadeKind, ArcadeTheme, Difficulty } from "@/lib/arcade";
+import type { ArcadeTheme, Difficulty } from "@/lib/arcade";
 import { arcadeBuildPath, buildArcade, readGameSources, type BuildEntry } from "@/lib/arcade-build";
 import { gameRequest } from "@/lib/mini-game";
 import { DEFAULT_SETTINGS, SPECIES, type GlyphSettings, type SpeciesKey } from "@/lib/glyph-animals";
@@ -18,6 +18,7 @@ const ACCEPTED_EXTENSIONS = new Set(["pdf", "docx", "txt", "md", "png", "jpg", "
 const GAME_EXTENSIONS = new Set(["pdf", "docx", "txt", "md"]);
 const MAX_FILE_BYTES = 10 * 1024 * 1024;
 const MAX_TOTAL_BYTES = 30 * 1024 * 1024;
+type GameGenreHint = "auto" | "platformer" | "shooter" | "racing" | "roguelite" | "puzzle" | "3d";
 
 export function GlyphHome({ mode = "reel" }: { mode?: "reel" | "game" }) {
   const router = useRouter();
@@ -30,7 +31,7 @@ export function GlyphHome({ mode = "reel" }: { mode?: "reel" | "game" }) {
   const [searchPublic, setSearchPublic] = useState(true);
   const [capabilities, setCapabilities] = useState<Awaited<ReturnType<typeof getStudioCapabilities>> | null>(null);
   const [pending, setPending] = useState<"url" | "sample" | "game" | null>(null);
-  const [gameKind, setGameKind] = useState<ArcadeKind | "auto" | "racing" | "tactical" | "deck" | "idle">("auto");
+  const [gameKind, setGameKind] = useState<GameGenreHint>("auto");
   const [difficulty, setDifficulty] = useState<Difficulty>("normal");
   const [world, setWorld] = useState<ArcadeTheme | "auto">("auto");
   const [error, setError] = useState("");
@@ -154,7 +155,7 @@ export function GlyphHome({ mode = "reel" }: { mode?: "reel" | "game" }) {
     try {
       let target: string;
       if (demo) {
-        const build = await buildArcade({ kind: gameKind === "run-and-gun" ? "run-and-gun" : "platformer", difficulty: "easy", world,
+        const build = await buildArcade({ kind: "platformer", difficulty: "easy", world,
           description: "", files: [] }, (entry) => setBuildEntries((current) => [...current, entry]));
         target = arcadeBuildPath(build.id);
       } else {
@@ -299,7 +300,7 @@ export function GlyphHome({ mode = "reel" }: { mode?: "reel" | "game" }) {
           </label>}</>}
 
           {isGame ? <div className="composer-selects">
-            <label>Game mode<select value={gameKind} onChange={(event) => setGameKind(event.target.value as ArcadeKind | "auto" | "racing" | "tactical" | "deck" | "idle")}><option value="auto">From description</option><option value="platformer">Platformer</option><option value="run-and-gun">Run and gun</option><option value="racing">Racing</option><option value="tactical">Tactical arena</option><option value="deck">Deck battle</option><option value="idle">Idle game</option></select></label>
+            <label>Game style<select value={gameKind} onChange={(event) => setGameKind(event.target.value as GameGenreHint)}><option value="auto">From description</option><option value="platformer">Action platformer</option><option value="shooter">Top-down shooter</option><option value="racing">Arcade racer</option><option value="roguelite">Roguelite / Strategy</option><option value="puzzle">Physics / Puzzle</option><option value="3d">3D WebGL experience</option></select></label>
             <label>Difficulty<select value={difficulty} onChange={(event) => setDifficulty(event.target.value as Difficulty)}><option value="easy">Easy</option><option value="normal">Normal</option><option value="hard">Hard</option></select></label>
             <label>World<select value={world} onChange={(event) => setWorld(event.target.value as ArcadeTheme | "auto")}><option value="auto">From description</option><option value="forest">Forest</option><option value="cavern">Cavern</option><option value="sky">Sky</option></select></label>
           </div> : <div className="composer-selects">

@@ -17,7 +17,6 @@ try {
       return canvas.toDataURL();
     });
   });
-  const roles = ["player", "prop", "creature", "scenery", "tile", "music", "reward", "danger"];
   const jobs = new Map();
   const briefs = [];
   await page.route(/\/api\/games\/builds(?:\/|$|\?)/, async (route) => {
@@ -43,14 +42,13 @@ try {
     if (action === "package") {
       assert.equal(record.status, "complete");
       return route.fulfill({ json: {
-        version: 2, kind: "original", build_id: id, title: record.title,
-        premise: "This browser fixture uses a verified game package.", objective: "Find the exit.",
-        features: [], timer_seconds: null, difficulty: "normal", accent: "#aad4b0", sound: false,
-        rooms: [{ name: "Opening room", guidance: "Walk to the exit and interact.",
-          grid: ["................", "................", "................", "................", "................",
-            "................", "................", "################", "################", "################"],
-          entities: [{ x: 9 + record.variant, y: 6, kind: "exit", label: "Exit" }] }],
-        assets: roles.map((role) => ({ role, url: artwork[record.variant % artwork.length], digest: id + role })),
+        version: 3, kind: "original", build_id: id, title: record.title,
+        premise: "This browser fixture uses a verified HTML5 game package.", objective: "Find the exit.",
+        genre: "adventure", sound: false, music_volume: 65,
+        controls: [{ label: "Move", keys: "Arrows" }],
+        thumbnail_url: artwork[record.variant % artwork.length],
+        qa_summary: { verified_frames: 4, console_errors: 0, canvas_changed: true, critic_scores: { visual_craft: 9 }, repair_rounds: 0 },
+        html: "<!doctype html><html><body><canvas id='c' width='640' height='360'></canvas><script>const c=document.getElementById('c').getContext('2d');c.fillStyle='#123';c.fillRect(0,0,640,360);window.addEventListener('keydown',()=>{document.body.dataset.moved='1';});</script></body></html>",
       } });
     }
     const finished = record.status === "complete";
@@ -73,18 +71,14 @@ try {
   const first = await submit("Submarine Rescue\nUse swimming and oxygen.");
   await page.getByRole("heading", { name: "Creating your game" }).waitFor();
   await terminal.getByRole("status").filter({ hasText: "Building" }).waitFor();
-  assert.equal(await page.getByRole("region", { name: "Generated 2D game" }).count(), 0);
+  assert.equal(await page.getByRole("region", { name: "Generated HTML5 game" }).count(), 0);
   await page.reload();
   await page.getByRole("button", { name: "Cancel build" }).waitFor();
   jobs.get(first).status = "complete";
   await terminal.getByText(ready, { exact: true }).waitFor();
   await page.getByRole("heading", { name: "Submarine Rescue", exact: true }).waitFor();
-  await page.getByRole("button", { name: "Play", exact: true }).click();
-  await page.keyboard.down("ArrowRight");
-  await page.waitForTimeout(950);
-  await page.keyboard.up("ArrowRight");
-  await page.keyboard.press("KeyE", { delay: 145 });
-  await page.getByText("Find the exit. Complete.", { exact: true }).waitFor();
+  await page.locator("iframe.html5-frame").click();
+  await page.keyboard.press("ArrowRight", { delay: 120 });
 
   const second = await submit("Submarine Rescue\nUse swimming and oxygen.");
   assert.notEqual(first, second);
