@@ -24,6 +24,11 @@ MAX_OUTPUT = 512 * 1024
 TOOL_PERMISSIONS = {"allow": [], "ask": [], "deny": [
     "command(*)", "read_file(*)", "write_file(*)", "read_url(*)", "execute_url(*)", "mcp(*)",
 ]}
+STUDIO_TOOL_PERMISSIONS = {
+    "allow": ["command(*)", "read_file(*)", "write_file(*)", "edit_file(*)", "list_dir(*)", "find_by_name(*)", "grep_search(*)"],
+    "ask": [],
+    "deny": ["read_url(*)", "execute_url(*)", "mcp(*)"],
+}
 
 
 class AntigravityError(RuntimeError):
@@ -262,6 +267,82 @@ class AntigravityProvider:
                 await terminal_event(stage, "result", json.dumps(summary, ensure_ascii=False), stream="stdout")
         await terminal_event(stage, "exit", f"Antigravity completed with {actual} in {time.monotonic() - started:.1f}s.")
         return answer
+
+    async def run_game_studio(
+        self,
+        prompt: str,
+        workspace: Path,
+        *,
+        stage: str = "game_studio",
+        schema: type[BaseModel] | None = None,
+        timeout_seconds: int | None = None,
+    ) -> str:
+        executable = self._executable()
+        model = ANTIGRAVITY_MODEL
+        env = self._environment()
+        deadline = timeout_seconds or self.settings.game_studio_timeout_seconds
+        options = {"useG1Credits": False, "allowNonWorkspaceAccess": False, "permissions": STUDIO_TOOL_PERMISSIONS}
+        response_schema = schema or TextResponse
+        args = [
+            "--settings", json.dumps(options, separators=(",", ":")),
+            "--mode", "auto",
+            "--dangerously-skip-permissions",
+            "--disable-slash-commands",
+            "--add-dir", str(workspace),
+            "--input-format", "stream-json",
+            "--output-format", "stream-json",
+            "--print-timeout", f"{deadline}s",
+            "--json-schema", json.dumps(response_schema.model_json_schema()),
+            "--model", model,
+        ]
+        queued = time.monotonic()
+        async with request_lane(asyncio.get_running_loop()):
+            self.last_queue_seconds = time.monotonic() - queued
+            self.last_model, self.last_usage = "", {}
+            started = time.monotonic()
+            await terminal_event(stage, "status", f"Starting workspace engineer in {model}.")
+            try:
+                async with asyncio.timeout(deadline + 10), _process(executable, args, str(workspace), env) as (process, diagnostics):
+                    await _write(process, {"event": "user", "message": {"content": prompt}})
+                    process.stdin.close()
+                    actual = ""
+                    last_chunk = 0.0
+                    received = 0
+                    async for message in _messages(process):
+                        if message.get("event") == "init":
+                            actual = message.get("init", {}).get("model", "")
+                            if actual != model:
+                                raise AntigravityError("model", "The Antigravity CLI selected a model other than Gemini 4 Hydrogen XHigh.")
+                        if message.get("event") == "step_update":
+                            step = message.get("step_update") or {}
+                            tool = step.get("tool_name") or (step.get("tool_info") or {}).get("name")
+                            if tool in {"read_url", "execute_url", "search_web"}:
+                                raise AntigravityError("permissions", f"Game workspace blocked network tool {tool}.")
+                            if tool and step.get("state") in {"RUNNING", "DONE"}:
+                                await terminal_event(stage, "status", f"Engineer executed {tool} ({step.get('state').lower()}).")
+                            elif step.get("step_type") == "agent_response" and isinstance(step.get("text_delta"), str):
+                                received += len(step["text_delta"])
+                                if time.monotonic() - last_chunk > 2:
+                                    last_chunk = time.monotonic()
+                                    await terminal_event(stage, "output", f"Receiving engineering updates ({received} chars).", stream="stdout")
+                        if message.get("event") == "result":
+                            result = message.get("result", {})
+                            if await process.wait() or result.get("status") != "SUCCESS":
+                                raise provider_error(str(result.get("error", "")) + await diagnostics)
+                            self.last_usage = result.get("usage") or {}
+                            structured = result.get("structured_output")
+                            value = _structured(result.get("response") if structured is None else structured, response_schema)
+                            if schema is None:
+                                value = _structured(TextResponse.model_validate_json(value).text, None)
+                            if actual != model:
+                                raise AntigravityError("model", "The Antigravity workspace did not confirm Gemini 4 Hydrogen XHigh.")
+                            self.last_model = actual
+                            await terminal_event(stage, "exit", f"Workspace build completed in {time.monotonic() - started:.1f}s.")
+                            return value
+                    raise provider_error(await diagnostics)
+            except TimeoutError as exc:
+                await terminal_event(stage, "error", "Antigravity workspace build exceeded its deadline.", stream="stderr")
+                raise provider_error("deadline") from exc
 
     async def _headless(self, executable, flags, scratch, env, prompt, model, schema, stage):
         response_schema = schema or TextResponse
