@@ -78,7 +78,11 @@ def _public_actor(request: Request) -> str:
 def _requested_quota(method: str, path: str, route) -> tuple[str, int, int] | None:
     if method == "POST" and path in {"/api/projects", "/api/studio/projects"}:
         return ("generation", settings.generation_limit_hourly, 3600)
-    if method == "POST" and (path in {"/api/games/improve", "/api/games/builds"} or (path.startswith("/api/games/builds/") and path.endswith("/retry"))):
+    if method == "POST" and (
+        path in {"/api/games/improve", "/api/games/builds"}
+        or (path.startswith("/api/games/builds/") and path.endswith("/retry"))
+        or (path.startswith("/api/games/original/drafts/") and path.endswith("/revise"))
+    ):
         return ("generation", settings.generation_limit_hourly, 3600)
     if (
         method == "POST"
@@ -86,7 +90,7 @@ def _requested_quota(method: str, path: str, route) -> tuple[str, int, int] | No
             path in {"/api/games/document", "/api/games/publish", "/api/games/drafts", "/api/games/original/share"}
             or (path.startswith("/api/games/builds/") and path.endswith("/save"))
         )
-    ) or (method == "PUT" and path.startswith(("/api/games/drafts/", "/api/games/original/drafts/"))):
+    ) or (method == "PUT" and path.startswith("/api/games/drafts/")):
         return ("game-write", 30, 3600)
     if route:
         studio, project_id, action = route.groups()

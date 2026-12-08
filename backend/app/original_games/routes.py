@@ -1,8 +1,10 @@
 """Game builds are private until the owner saves or explicitly shares one."""
+import json
 import secrets
 import time
 
 from fastapi import APIRouter, HTTPException, Request, Response
+from pydantic import ValidationError
 
 from app.config import get_settings
 from app.game_storage import game_db
@@ -10,8 +12,8 @@ from app.games import owned_draft, owner
 from app.studio.terminal import TerminalJournal
 
 from . import storage
-from .spec import BuildRequest, GameEdit, Package, PackageSource
-from .worker import playtest
+from .spec import BuildRequest, Package, PackageSource, ReviseRequest
+from .worker import BuildProgress, RevisionContext
 
 router = APIRouter(prefix="/api/games", tags=["original-games"])
 
@@ -37,12 +39,15 @@ def build_status(build_id: str, request: Request, response: Response, after: int
         row = owned_build(db, build_id, owner(request))
     journal = TerminalJournal(get_settings().data_dir)
     response.headers["Cache-Control"] = "no-store"
-    return {"status": row["state"], "attempt": row["attempt"], "error": row["error"],
-            "queued_at": row["queued"], "started_at": row["started"],
-            "error_code": row["error_code"], "can_retry": storage.can_retry(row), "automatic_retries": row["automatic_retries"],
-            "automatic_retry_limit": len(storage.AUTO_RETRY_DELAYS),
-            "retry_at": row["queued"] if row["state"] == "queued" and row["error"] else None,
-            "events": journal.read(f"build:{build_id}", max(0, after)), "draft": row["draft"]}
+    return {
+        "status": row["state"], "attempt": row["attempt"], "error": row["error"],
+        "queued_at": row["queued"], "started_at": row["started"],
+        "error_code": row["error_code"], "can_retry": storage.can_retry(row),
+        "automatic_retries": row["automatic_retries"],
+        "automatic_retry_limit": len(storage.AUTO_RETRY_DELAYS),
+        "retry_at": row["queued"] if row["state"] == "queued" and row["error"] else None,
+        "events": journal.read(f"build:{build_id}", max(0, after)), "draft": row["draft"],
+    }
 
 
 @router.get("/builds/{build_id}/package", response_model=Package)
@@ -52,7 +57,10 @@ def build_package(build_id: str, request: Request, response: Response):
     if row["state"] != "complete":
         raise HTTPException(409, "This game package is still being built.")
     response.headers["Cache-Control"] = "no-store"
-    return Package.model_validate_json(row["package"])
+    try:
+        return Package.model_validate_json(row["package"])
+    except ValidationError as error:
+        raise HTTPException(404, "Game build uses an earlier incompatible format.") from error
 
 
 @router.delete("/builds/{build_id}", status_code=204)
@@ -91,7 +99,10 @@ def save_build(build_id: str, request: Request):
             return {"id": row["draft"]}
         if db.execute("SELECT count(*) FROM game_drafts WHERE owner=?", (actor,)).fetchone()[0] >= 100:
             raise HTTPException(429, "This library already contains 100 game drafts.")
-        package = Package.model_validate_json(row["package"])
+        try:
+            package = Package.model_validate_json(row["package"])
+        except ValidationError as error:
+            raise HTTPException(404, "Game build uses an earlier incompatible format.") from error
         draft_id, now = secrets.token_urlsafe(16), time.time()
         db.execute("INSERT INTO game_drafts VALUES (?,?,?,?,1,?)", (draft_id, actor, package.title, "original", now))
         db.execute("INSERT INTO game_draft_versions VALUES (?,1,?,?)", (draft_id, row["package"], now))
@@ -99,58 +110,43 @@ def save_build(build_id: str, request: Request):
     return {"id": draft_id}
 
 
-@router.put("/original/drafts/{draft_id}")
-async def edit_build(draft_id: str, edit: GameEdit, request: Request):
+@router.post("/original/drafts/{draft_id}/revise", status_code=202)
+def revise_build(draft_id: str, body: ReviseRequest, request: Request):
     actor = owner(request)
     with game_db() as db:
         draft = owned_draft(db, draft_id, actor)
         if draft["kind"] != "original":
             raise HTTPException(404, "Original game draft not found.")
-        if draft["current"] != edit.base_revision:
-            raise HTTPException(409, "Reload the latest saved revision before editing.")
+        if draft["current"] != body.base_revision:
+            raise HTTPException(409, "Reload the latest saved revision before requesting changes.")
         previous = db.execute("SELECT spec FROM game_draft_versions WHERE draft=? AND revision=?",
                               (draft_id, draft["current"])).fetchone()[0]
-    package = Package.model_validate_json(previous)
-    if len(edit.room_guidance) != len(package.rooms) or len(edit.positions) != len(package.rooms):
-        raise HTTPException(422, "Provide guidance and entity positions for each existing location.")
-    package.title = edit.title
-    package.objective = edit.objective
-    package.sound = edit.sound
-    package.accent = edit.accent
-    package.music_volume = edit.music_volume
-    package.keyboard_layout = edit.keyboard_layout
-    positions_changed = False
-    if edit.race_laps is not None:
-        if package.race is None:
-            raise HTTPException(422, "Lap counts apply to racing games.")
-        positions_changed = package.race.laps != edit.race_laps
-        package.race.laps = edit.race_laps
-    for room, guidance, positions in zip(package.rooms, edit.room_guidance, edit.positions, strict=True):
-        room.guidance = guidance
-        if len(positions) != len(room.entities):
-            raise HTTPException(422, "Provide a position for each entity in the location.")
-        for entity, position in zip(room.entities, positions, strict=True):
-            if position.x >= len(room.grid[0]) - 1 or room.grid[position.y][position.x] in "#^=":
-                raise HTTPException(422, f"Place {entity.label} in an open tile.")
-            positions_changed |= (entity.x, entity.y) != (position.x, position.y)
-            entity.x, entity.y = position.x, position.y
-    revised = package.model_dump_json()
-    if revised == previous:
-        return {"revision": edit.base_revision}
-    if positions_changed:
-        try:
-            await playtest(package)
-        except ValueError as error:
-            raise HTTPException(422, str(error)) from error
-    with game_db() as db:
-        db.execute("BEGIN IMMEDIATE")
-        current = owned_draft(db, draft_id, actor)
-        if current["current"] != edit.base_revision:
-            raise HTTPException(409, "This game changed during validation. Reload the latest revision.")
-        now, revision = time.time(), edit.base_revision + 1
-        db.execute("INSERT INTO game_draft_versions VALUES (?,?,?,?)", (draft_id, revision, revised, now))
-        db.execute("UPDATE game_drafts SET current=?, updated=?, title=? WHERE id=?", (revision, now, package.title, draft_id))
-    return {"revision": revision}
+    try:
+        package = Package.model_validate_json(previous)
+    except ValidationError as error:
+        raise HTTPException(404, "Game draft uses an earlier incompatible format.") from error
+
+    req = BuildRequest(
+        request_key=body.request_key,
+        brief=f"Revise '{package.title}' ({package.genre}): {body.instructions}",
+        preference="auto",
+    )
+    checkpoint = BuildProgress(
+        revision_context=RevisionContext(
+            draft_id=draft_id,
+            base_revision=body.base_revision,
+            instructions=body.instructions,
+            base_html=package.html,
+        ),
+    )
+    try:
+        build_id = storage.submit_revision(
+            actor, draft_id, body.base_revision, body.instructions, body.request_key, req, checkpoint.model_dump_json()
+        )
+    except OverflowError as error:
+        raise HTTPException(429, str(error)) from error
+    return {"id": build_id}
+
 
 @router.post("/original/share", status_code=201)
 def publish_original(source: PackageSource, request: Request):
@@ -170,6 +166,10 @@ def publish_original(source: PackageSource, request: Request):
             if row["state"] != "complete":
                 raise HTTPException(409, "Wait for the build to pass its playtest.")
             spec, draft_id = row["package"], row["draft"]
+        try:
+            Package.model_validate_json(spec)
+        except ValidationError as error:
+            raise HTTPException(404, "Game uses an earlier incompatible format.") from error
         share_id = secrets.token_urlsafe(16)
         db.execute("INSERT INTO game_snapshots VALUES (?,?)", (share_id, spec))
         db.execute("INSERT INTO game_share_owners VALUES (?,?,?,?,NULL)", (share_id, actor, draft_id, time.time()))

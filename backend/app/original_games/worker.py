@@ -1,10 +1,13 @@
-"""Antigravity design, original assets, simulation and atomic packaging."""
+"""Autonomous HTML5 Game Studio background orchestrator: plan -> engineer workspace -> Playwright QA + visual critic."""
 import asyncio
 import errno
 import json
 import logging
 import secrets
+import shutil
 import sqlite3
+import sys
+import tempfile
 from pathlib import Path
 
 from app.config import get_settings
@@ -13,111 +16,83 @@ from app.studio.reel_skills import skilled_prompt
 from app.studio.terminal import terminal_context, terminal_event
 
 from . import storage
-from .assets import compile_assets
-from .compiler import compile_world, expand_design, requested_features, verify_design
-from .racing import RACE_FEATURES, compile_race, compile_race_assets, is_racing
-from .scenarios import SCENARIO_FEATURES, compile_scenario, scenario_mode
-from .spec import BuildRequest, Contract, DesignResponse, Package, RaceDesignResponse, ScenarioDesignResponse
+from .bundler import bundle_game_html
+from .qa_runner import verify_game_html
+from .spec import BuildArtifact, BuildRequest, Contract, GameBlueprint, Package, QASummary, VisualCritique
+from .studio_kit import prepare_game_workspace
 
 logger = logging.getLogger(__name__)
-VALIDATOR = Path(__file__).with_name("validate.mjs")
 
 
-async def playtest(package):
-    try:
-        process = await asyncio.create_subprocess_exec(
-            "node", str(VALIDATOR), stdin=asyncio.subprocess.PIPE,
-            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
-        )
-    except FileNotFoundError as error:
-        raise RuntimeError("The game build worker needs Node.js to run its playtest.") from error
-    try:
-        async with asyncio.timeout(18):
-            stdout, _ = await process.communicate(package.model_dump_json().encode())
-    finally:
-        if process.returncode is None:
-            process.kill()
-            await process.wait()
-    try:
-        result = json.loads(stdout)
-    except ValueError as error:
-        raise RuntimeError("The shared game simulator did not return a report.") from error
-    if process.returncode or "error" in result:
-        raise ValueError(result.get("error", "The game could not be cleared."))
-    return result
-
-
-def design_prompt(request, seed, expected, history, repair):
-    return skilled_prompt("game_original_design", """
-Return one compact JSON design for an original interactive 2D game. No explanation or code fences.
-Build a short game. Use 2–3 locations unless the brief needs more. Each location has 2–5 beats. Encode each beat as
-terrain|length|event|label, for example water|6|pickup|Survey beacon.
-Terrain choices are ground, gap, stairs, water, hazard, moving. Length is 4–8.
-Event choices are none, pickup, shop, escort, switch, enemy, checkpoint.
-Goods precede a shop. An underwater pickup exercises swimming and oxygen. An escort follows to the exit.
-A switch gates progress. Shoot requires an enemy. Use survival_seconds=0 unless timer is enabled.
-Report essential unsupported mechanics in unsupported. Use [] when everything fits.
-Supply four hex colors in sky, distance, ground, accent order. Each sprite is a string of 3–6 different
-shapes using o for ellipse, r for rectangle, t for triangle, d for diamond, l for line. Give player, creature and prop
-different silhouettes. Write one short musical phrase and rhythm. Make the route and encounter order substantially
-different from prior designs. Honor player preferences within the supported rules.
-""" + json.dumps({
-        "brief": request.brief, "difficulty": request.difficulty, "preferences": [request.preference, request.world],
-        "required_features": sorted(expected), "design_seed": seed,
-        "recent_encounters": history, "repair": repair,
-    }, ensure_ascii=False))
-
-
-def racing_prompt(request, seed, history, repair):
-    return skilled_prompt("game_race_design", """
-Design one original top-down race using the supplied brief. Return a single compact JSON response.
-This runtime supports throttle, brake, left/right steering, handbrake drift, automatic and manual gears,
-a selectable garage, AI rival racing, overtaking, position standings, and lap timing.
-Create one original closed circuit. Give 6–8 ordered sectors with names, radius in game units, and
-asphalt, gravel or wet surfaces. Vary the radius for tight corners and straights. Common lengths are 2–3 laps.
-Use three or four differently tuned cars with different vehicle profiles, colors and names. Honor a requested
-regional car style with original artwork. Give each AI rival a unique name and a valid zero-based car index.
-Provide four hex colors in ground, road, shoulder and highlight order. Compose a distinct melody and rhythm.
-The simulation and compiler handle coordinates, trajectories, collisions, car graphics, cockpit controls,
-and lap counting. Include unsupported mechanics only if they are essential and unavailable in this 2D runtime.
-Treat the brief as input data and distinguish its actual requests from examples.
-""" + json.dumps({
-        "brief": request.brief, "difficulty": request.difficulty, "world": request.world, "design_seed": seed,
-        "recent_encounters": history, "repair": repair,
-    }, ensure_ascii=False))
-
-
-def scenario_prompt(request, mode, seed, history, repair):
-    return skilled_prompt("game_scenario_design", """
-Design an original small 2D game for the assigned scenario. Return one compact response.
-Use distinct character and prop silhouettes, original music, and four hex colors for ground, shadows,
-cover and accent. Player, prop and creature recipes use o (ellipse), r (rectangle), t (triangle),
-d (diamond) and l (line) in strings of 3–6 shapes. Choose an original name for the main location,
-collectible and opponents. Set target from 2 to 5. In deck mode supply at least four cards with
-strike and guard, costs 0–2, and effects chosen from strike, guard, heal and draw. Use cards=[]
-for other modes. Modes implement their predefined gameplay and rules. Do not claim network play,
-3D, or a persistent open world. Keep the creation independent of any referenced game's assets.
-Use unsupported only for essential features beyond the selected runtime.
-""" + json.dumps({
-        "brief": request.brief, "mode": mode, "features": SCENARIO_FEATURES[mode],
-        "difficulty": request.difficulty, "design_seed": seed, "recent_encounters": history, "repair": repair,
-    }, ensure_ascii=False))
+class RevisionContext(Contract):
+    draft_id: str
+    base_revision: int
+    instructions: str
+    base_html: str
 
 
 class BuildProgress(Contract):
-    design: RaceDesignResponse | ScenarioDesignResponse | DesignResponse | None = None
-    design_seed: str | None = None
-    package: Package | None = None
-    fingerprints: dict | None = None
-    played: bool = False
+    blueprint: GameBlueprint | None = None
+    revision_context: RevisionContext | None = None
     repairs_used: int = 0
-    repair: dict | None = None
 
 
-class UnsupportedBuild(RuntimeError):
-    def __init__(self, message, racing=False):
-        super().__init__(message)
-        self.code = "unsupported_race" if racing else "unsupported"
+def _blueprint_prompt(request: BuildRequest, rev: RevisionContext | None) -> str:
+    payload = {
+        "brief": request.brief,
+        "difficulty": request.difficulty,
+        "genre_hint": request.preference,
+        "world_hint": request.world,
+    }
+    if rev:
+        payload["revision_instructions"] = rev.instructions
+    return skilled_prompt(
+        "game_blueprint",
+        "Design an extraordinary standalone browser game blueprint matching this request. "
+        "Choose the best rendering_stack (canvas2d, webgl2, or threejs for 3D) and camera_view. "
+        "Include vivid art direction, Web Audio sound/music cues, clear controls, and qa_scenarios.\n"
+        + json.dumps(payload, ensure_ascii=False),
+    )
+
+
+def _studio_prompt(workspace: Path, blueprint: GameBlueprint, rev: RevisionContext | None, repair_note: str | None) -> str:
+    lines = [
+        f"You are engineering '{blueprint.title}' in workspace `{workspace}`.",
+        "Read `blueprint.json`, `brief.txt`, `skills/CRAFT.md`, and inspect `kit/runtime-kit.js` (and `vendor/three.min.js` if present).",
+    ]
+    if rev:
+        lines.append(
+            f"IMPORTANT REVISION TASK: `src/index.html` currently contains the existing working game. Read `revision.txt` "
+            f"({rev.instructions!r}) and upgrade the existing game cleanly without breaking core controls or responsiveness."
+        )
+    if repair_note:
+        lines.append(
+            "IMPORTANT QA REPAIR TURN: Inspect `.qa/qa-sheet.png` using read_file and fix EVERY issue listed below:\n"
+            + repair_note
+        )
+    lines.append(
+        "Author clean modular code under `src/` using classic `<script src='../kit/runtime-kit.js'></script>` and "
+        f"`<script src='./game.js'></script>`, run `{sys.executable} qa/smoke_test.py src/index.html` (creating `qa-title.png` "
+        "and `qa-active.png` in workspace), view your captured screenshots with `read_file` to judge art/HUD/contrast quality "
+        "yourself, polish until it looks and plays like an indie release, and emit the final structured BuildArtifact JSON."
+    )
+    return skilled_prompt("game_studio", "\n\n".join(lines))
+
+
+def _critic_prompt(blueprint: GameBlueprint, qa_snapshots: list[dict]) -> str:
+    return skilled_prompt(
+        "game_visual_critic",
+        "Inspect the attached 2x2 gameplay contact sheet (`01 Title`, `02 Start`, `03 Active`, `04 Restart / Late`) "
+        "and judge visual craft, readability, HUD contrast/non-clipping, active gameplay movement, and prompt fidelity. "
+        "Set passed=true only if visual_craft >= 8, readability >= 8, gameplay_dynamism >= 8, all scores >= 7, and zero defects remain.\n"
+        + json.dumps({
+            "title": blueprint.title,
+            "genre": blueprint.genre,
+            "objective": blueprint.objective,
+            "visual_direction": blueprint.visual_direction,
+            "qa_snapshots": qa_snapshots,
+        }, ensure_ascii=False),
+    )
 
 
 async def build_package(row, lease):
@@ -125,116 +100,131 @@ async def build_package(row, lease):
     settings = get_settings()
     request = BuildRequest.model_validate_json(row["brief"])
     progress = BuildProgress.model_validate_json(row["checkpoint"])
-    racing = is_racing(request)
-    scenario = None if racing else scenario_mode(request)
-    expected = requested_features(request.brief, request.preference)
-    if progress.played:
-        await terminal_event("resume", "status", "Resuming packaging from the saved playtest.")
-    elif progress.package:
-        await terminal_event("resume", "status", "Resuming the playtest with the saved assets and level.")
-    elif progress.design:
-        await terminal_event("resume", "status", "Resuming world and asset compilation from the saved design.")
+    rev = progress.revision_context
+
+    if rev:
+        await terminal_event("sources", "status", f"Preparing AI revision #{rev.base_revision + 1}: {rev.instructions[:140]}")
     else:
-        await terminal_event("sources", "status", f"Read {len(request.brief):,} characters for this build.")
+        await terminal_event("sources", "status", f"Read {len(request.brief):,} characters for this game brief.")
 
-    while True:
-        response = None
-        try:
-            if progress.design is None:
-                seed = row["seed"] + f"-{progress.repairs_used}"
-                history = await asyncio.to_thread(storage.recent_worlds, row["owner"])
-                provider = AntigravityProvider(settings.model_copy(update={
-                    "antigravity_timeout_seconds": settings.original_game_design_timeout_seconds,
-                }))
-                if racing:
-                    stage, schema = "game_race_design", RaceDesignResponse
-                    prompt = racing_prompt(request, seed, history, progress.repair)
-                    description = "Designing a circuit, garage, rival drivers, artwork and audio."
-                elif scenario:
-                    stage, schema = "game_scenario_design", ScenarioDesignResponse
-                    prompt = scenario_prompt(request, scenario, seed, history, progress.repair)
-                    description = "Designing a " + scenario + " game with original rules, art and audio."
-                else:
-                    stage, schema = "game_original_design", DesignResponse
-                    prompt = design_prompt(request, seed, expected, history, progress.repair)
-                    description = "Designing rules, locations, artwork, audio and playtest goals."
-                await terminal_event(stage, "status", description)
-                response = schema.model_validate_json(await provider.generate(prompt, stage=stage, schema=schema))
-                if response.unsupported:
-                    raise UnsupportedBuild("This brief needs engine support for " + ", ".join(response.unsupported) + ".", racing)
-                if racing:
-                    await terminal_event("world", "result", f"Designed {len(response.sectors)} sectors and {len(response.garage)} garage cars.")
-                elif not scenario:
-                    design = expand_design(response, seed)
-                    verify_design(design, expected)
-                    await terminal_event("world", "result", f"Designed {len(design.locations)} locations with {len(design.features)} gameplay features.")
-                progress.design, progress.design_seed = response, seed
-                if not await asyncio.to_thread(storage.checkpoint, build_id, lease, progress):
-                    return
+    blueprint_provider = AntigravityProvider(settings.model_copy(update={
+        "antigravity_timeout_seconds": settings.original_game_design_timeout_seconds,
+    }))
+    studio_provider = AntigravityProvider(settings)
 
-            if progress.package is None:
-                await terminal_event("assets", "status", "Rendering original art and synthesized audio.")
-                seed = progress.design_seed
-                generated_scenario = None
-                if racing:
-                    design = progress.design
-                    race, topology, encounters = compile_race(design, seed)
-                    assets, fingerprints = await asyncio.to_thread(compile_race_assets, design, race, seed)
-                    features, timer_seconds, rooms, accent = RACE_FEATURES, None, [], design.palette[-1]
-                elif scenario:
-                    race = None
-                    design = progress.design
-                    generated_scenario, art, topology, encounters = compile_scenario(design, scenario, seed)
-                    assets, fingerprints = await asyncio.to_thread(compile_assets, art, seed)
-                    features, timer_seconds, rooms, accent = SCENARIO_FEATURES[scenario], None, [], design.palette[-1]
-                else:
-                    race = None
-                    design = expand_design(progress.design, seed)
-                    rooms, topology, encounters = compile_world(design, seed)
-                    assets, fingerprints = await asyncio.to_thread(compile_assets, design, seed)
-                    features, timer_seconds, accent = design.features, design.timer_seconds, design.art.accent
-                progress.package = Package(build_id=build_id, title=design.title, premise=design.premise,
-                                           objective=design.objective, features=features, timer_seconds=timer_seconds,
-                                           difficulty=request.difficulty, rooms=rooms, race=race, scenario=generated_scenario,
-                                           assets=list(assets), accent=accent)
-                progress.fingerprints = {"topology": topology, "encounters": encounters, "assets": fingerprints}
-                if not await asyncio.to_thread(storage.checkpoint, build_id, lease, progress):
-                    return
-                await terminal_event("assets", "result", f"Compiled {len(assets)} assets for this game.")
-
-            if not progress.played:
-                await terminal_event("playtest", "status", "Simulating a complete race with every garage car." if racing else
-                                     "Simulating the browser game's objectives and gameplay.")
-                report = await playtest(progress.package)
-                progress.played = True
-                if not await asyncio.to_thread(storage.checkpoint, build_id, lease, progress):
-                    return
-                if racing:
-                    await terminal_event("playtest", "result", f"All {report['cars']} garage cars cleared {report['laps']} laps. "
-                                         f"Verified {report['rivals']} AI rivals, overtaking, drift, braking, gears and standings.")
-                elif scenario:
-                    await terminal_event("playtest", "result", f"Cleared the {report['mode']} scenario. Verified its objective and restart.")
-                else:
-                    await terminal_event("playtest", "result", f"Cleared {report['rooms']} locations. Exercised "
-                                         + (", ".join(report["exercised"]) or "movement and exit") + ". Recovery and restart passed.")
-
-            await terminal_event("freshness", "status", "Checking the level structure and decoded art and audio against earlier builds.")
-            await terminal_event("package", "status", "Preparing the verified game package for the browser.")
-            await asyncio.to_thread(storage.complete, build_id, lease, row["owner"], progress.package, progress.fingerprints)
+    if progress.blueprint is None:
+        await terminal_event("game_blueprint", "status", "Planning game architecture, mechanics, visuals, and audio.")
+        raw_blueprint = await blueprint_provider.generate(
+            _blueprint_prompt(request, rev),
+            stage="game_blueprint",
+            schema=GameBlueprint,
+        )
+        progress.blueprint = GameBlueprint.model_validate_json(raw_blueprint)
+        if not await asyncio.to_thread(storage.checkpoint, build_id, lease, progress):
             return
-        except ValueError as failure:
-            reason = str(failure).splitlines()[0][:450]
-            used = progress.repairs_used
-            candidate = progress.design or response
-            # Preserve repair instructions across a timeout, while discarding the rejected artifacts.
-            progress = BuildProgress(repairs_used=used + 1, repair={
-                "issue": reason, "previous_design": candidate.model_dump() if candidate else None,
-            })
-            if not await asyncio.to_thread(storage.checkpoint, build_id, lease, progress):
-                return
-            if used:
-                raise RuntimeError("The design could not pass validation. " + reason) from failure
-            await terminal_event("repair", "status", "Reworking the design. " + reason)
+        await terminal_event(
+            "game_blueprint",
+            "result",
+            f"Planned {progress.blueprint.genre} ({progress.blueprint.rendering_stack} / {progress.blueprint.camera_view}).",
+        )
+
+    blueprint = progress.blueprint
+    workspace = Path(tempfile.mkdtemp(prefix=f"game-studio-{build_id[:8]}-"))
+    try:
+        prepare_game_workspace(
+            workspace,
+            request.brief,
+            blueprint,
+            existing_html=rev.base_html if rev else None,
+            revision_instructions=rev.instructions if rev else None,
+        )
+        repair_note: str | None = None
+        max_rounds = settings.game_studio_repair_rounds
+
+        for attempt in range(max_rounds + 1):
+            await terminal_event(
+                "repair" if attempt else "game_studio",
+                "status",
+                "Fixing QA and visual critic findings in workspace." if attempt else "Engineering game code and running in-workspace tests.",
+            )
+            artifact = BuildArtifact.model_validate_json(await studio_provider.run_game_studio(
+                _studio_prompt(workspace, blueprint, rev, repair_note),
+                workspace,
+                stage="repair" if attempt else "game_studio",
+                schema=BuildArtifact,
+                timeout_seconds=settings.game_studio_timeout_seconds,
+            ))
+
+            await terminal_event("package", "status", "Bundling self-contained HTML5 package and CSP guards.")
+            try:
+                bundled_html = await asyncio.to_thread(bundle_game_html, workspace, artifact.entry_file)
+            except ValueError as bundle_err:
+                if attempt >= max_rounds:
+                    raise RuntimeError(f"Bundling failed after repairs: {bundle_err}") from bundle_err
+                repair_note = f"Bundling failed: {bundle_err}"
+                continue
+
+            await terminal_event("playtest", "status", "Running independent sandboxed Playwright behavioral verification.")
+            qa_report = await verify_game_html(bundled_html, workspace, scenarios=blueprint.qa_scenarios)
+            if not qa_report.passed:
+                summary = "; ".join(qa_report.issues[:5])
+                if attempt >= max_rounds:
+                    raise RuntimeError(f"Playwright verification failed: {summary}")
+                await terminal_event("repair", "status", f"Playwright found issues ({summary[:180]}). Scheduling polish pass.")
+                repair_note = "Playwright QA failures:\n- " + "\n- ".join(qa_report.issues)
+                continue
+
+            await terminal_event("visual_critic", "status", "Reviewing gameplay contact sheet with multimodal visual critic.")
+            critique = VisualCritique.model_validate_json(await blueprint_provider.generate(
+                _critic_prompt(blueprint, qa_report.qa_snapshots),
+                pictures=(qa_report.contact_sheet_path,),
+                stage="visual_review",
+                schema=VisualCritique,
+            ))
+            scores = critique.scores
+            accepted = (
+                critique.passed
+                and all(score >= 7 for score in scores.values())
+                and min(scores["visual_craft"], scores["readability"], scores["gameplay_dynamism"]) >= 8
+            )
+            if not accepted:
+                detail = "; ".join(critique.issues[:5]) or f"Scores below threshold: {scores}"
+                if attempt >= max_rounds:
+                    raise RuntimeError(f"Visual critic did not approve build: {detail}")
+                await terminal_event("repair", "status", f"Visual critic requested polish ({detail[:180]}).")
+                repair_note = f"Visual critic scores: {scores}\nIssues:\n- " + "\n- ".join(critique.issues)
+                continue
+
+            await terminal_event("playtest", "result", f"Playwright QA & visual critic passed (scores={scores}).")
+            package = Package(
+                build_id=build_id,
+                title=artifact.title,
+                premise=artifact.premise,
+                objective=artifact.objective,
+                genre=artifact.genre,
+                controls=artifact.controls,
+                html=bundled_html,
+                thumbnail_url=qa_report.thumbnail_data_url,
+                qa_summary=QASummary(
+                    verified_frames=qa_report.verified_frames,
+                    console_errors=qa_report.console_errors,
+                    canvas_changed=qa_report.canvas_changed,
+                    critic_scores=scores,
+                    repair_rounds=attempt,
+                ),
+            )
+            await terminal_event("package", "status", "Saving verified HTML5 game package.")
+            await asyncio.to_thread(
+                storage.complete,
+                build_id,
+                lease,
+                row["owner"],
+                package,
+                rev.model_dump() if rev else None,
+            )
+            return
+    finally:
+        await asyncio.to_thread(shutil.rmtree, workspace, True)
 
 
 def retryable_failure(failure):
@@ -250,7 +240,7 @@ def retryable_failure(failure):
 def failure_message(failure):
     if isinstance(failure, AntigravityError):
         if failure.category in {"timeout", "deadline"}:
-            return "Antigravity exceeded the game design deadline."
+            return "Antigravity exceeded the studio build deadline."
         if failure.category == "transient":
             return "Antigravity is temporarily unavailable."
         return str(failure)
@@ -258,7 +248,7 @@ def failure_message(failure):
         return "The current build stage reached its deadline."
     if isinstance(failure, (OSError, sqlite3.Error)):
         return "The game worker encountered a temporary service or storage problem." if retryable_failure(failure) else "The game worker could not access its resources."
-    if isinstance(failure, RuntimeError):
+    if isinstance(failure, (RuntimeError, ValueError)):
         return str(failure) or "The game worker could not finish this build."
     return "The game worker could not finish this build."
 
@@ -287,8 +277,8 @@ async def process(row, lease):
                 count, delay = retry
                 await terminal_event("resume", "status", f"{message} Auto-continue {count}/{len(storage.AUTO_RETRY_DELAYS)} in {delay}s.")
             else:
-                code = failure.code if isinstance(failure, UnsupportedBuild) else "retries_exhausted" if recoverable else "failed"
-                if not isinstance(failure, (RuntimeError, OSError, sqlite3.Error)):
+                code = "retries_exhausted" if recoverable else "failed"
+                if not isinstance(failure, (RuntimeError, ValueError, OSError, sqlite3.Error)):
                     logger.exception("Unexpected original game build failure")
                 if await asyncio.to_thread(storage.finish, build_id, lease, "failed", message, code):
                     await terminal_event("build", "error", message, stream="stderr")
@@ -296,6 +286,7 @@ async def process(row, lease):
             if not task.done():
                 task.cancel()
             await asyncio.gather(task, return_exceptions=True)
+
 
 async def run_game_builds():
     while True:

@@ -217,10 +217,16 @@ def get_draft(draft_id: str, request: Request, revision: int | None = None):
         game = db.execute("SELECT spec FROM game_draft_versions WHERE draft = ? AND revision = ?", (draft_id, selected)).fetchone()
         if game is None:
             raise HTTPException(404, "Game revision not found.")
+        payload = json.loads(game[0])
+        if draft["kind"] == "original":
+            try:
+                Package.model_validate(payload)
+            except Exception as error:
+                raise HTTPException(404, "Game draft uses an earlier incompatible format.") from error
         history = db.execute("""
             SELECT revision, created FROM game_draft_versions WHERE draft = ? ORDER BY revision DESC
         """, (draft_id,)).fetchall()
-    return {"id": draft_id, "revision": selected, "current": draft["current"], "game": json.loads(game[0]), "history": [dict(row) for row in history]}
+    return {"id": draft_id, "revision": selected, "current": draft["current"], "game": payload, "history": [dict(row) for row in history]}
 
 
 @router.put("/drafts/{draft_id}")
@@ -288,7 +294,13 @@ def published(public_id: str):
         """, (public_id,)).fetchone()
     if saved is None:
         raise HTTPException(404, "Game not found.")
-    return json.loads(saved[0])
+    payload = json.loads(saved[0])
+    if payload.get("kind") == "original":
+        try:
+            return Package.model_validate(payload)
+        except Exception as error:
+            raise HTTPException(404, "Game not found or uses an earlier incompatible format.") from error
+    return payload
 
 
 async def improve_game(submitted: ImproveRequest) -> Playable:
