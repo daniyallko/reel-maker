@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from PIL import Image, ImageChops, ImageDraw, ImageStat
-from playwright.async_api import async_playwright
+from playwright.async_api import Error as PlaywrightError, async_playwright
 
 from app.original_games.spec import QAControlAction
 from app.studio.urls import configure_offline_page
@@ -76,14 +76,26 @@ def _host_document(game_html: str) -> str:
     )
 
 
+async def _capture_frame(page, path: Path) -> None:
+    await page.screenshot(path=str(path), animations="allow", timeout=8000)
+
+
 async def _drive_scenario(page, frame, action: QAControlAction):
     if action.action == "click_center":
         await page.mouse.click(640, 360)
     elif action.action == "click_start":
-        btn = frame.locator("button:has-text('Start'), button:has-text('Play'), [data-action='start']").first
-        if await btn.count():
-            await btn.click()
-        else:
+        btn = frame.locator(
+            "button:has-text('Start'):visible, button:has-text('Play'):visible, "
+            "[data-action='start']:visible, button:has-text('Launch'):visible"
+        ).first
+        clicked = False
+        try:
+            if await btn.count() and await btn.is_visible():
+                await btn.click(timeout=2500)
+                clicked = True
+        except (PlaywrightError, ValueError):
+            clicked = False
+        if not clicked:
             await page.mouse.click(640, 360)
     elif action.action == "pointer_move":
         await page.mouse.move(460, 300)
@@ -103,7 +115,7 @@ async def verify_game_html(
     work_dir: Path,
     scenarios: list[QAControlAction] | None = None,
     *,
-    deadline_seconds: float = 45.0,
+    deadline_seconds: float = 90.0,
 ) -> QAReport:
     qa_dir = work_dir / ".qa"
     qa_dir.mkdir(parents=True, exist_ok=True)
@@ -119,61 +131,84 @@ async def verify_game_html(
         QAControlAction(action="key", key="Space", hold_ms=200),
     ])
 
-    async with asyncio.timeout(deadline_seconds), async_playwright() as playwright:
-        browser = await playwright.chromium.launch(args=CHROMIUM_ARGS)
-        server = None
-        try:
-            page = await browser.new_page(viewport={"width": 1280, "height": 720}, service_workers="block")
-            server = await configure_offline_page(page, qa_dir)
-            page.on("pageerror", lambda err: console_errors.append(f"pageerror: {err}"))
-            page.on("console", lambda msg: console_errors.append(f"console.error: {msg.text}") if msg.type == "error" else None)
-            await page.set_content(_host_document(game_html), wait_until="load")
-            await page.wait_for_timeout(350)
-
-            iframe_el = page.locator("#game-frame")
-            frame = page.frame_locator("#game-frame")
-            p1 = qa_dir / "01-title.png"
-            await iframe_el.screenshot(path=str(p1))
-            frames.append(("01 Title", p1))
-
-            box = await frame.locator("canvas, svg, main, body").first.bounding_box()
-            if not box or box["width"] < 200 or box["height"] < 150:
-                issues.append("Game render surface is missing or collapsed.")
-
-            await _drive_scenario(page, frame, steps[0])
-            p2 = qa_dir / "02-start.png"
-            await iframe_el.screenshot(path=str(p2))
-            frames.append(("02 Start", p2))
-
-            for step in steps[1:]:
-                await _drive_scenario(page, frame, step)
-                await page.wait_for_timeout(120)
-
-            p3 = qa_dir / "03-active.png"
-            await iframe_el.screenshot(path=str(p3))
-            frames.append(("03 Active", p3))
-
-            await page.mouse.click(640, 360)
-            await page.keyboard.down("KeyD")
-            await page.wait_for_timeout(250)
-            await page.keyboard.up("KeyD")
-            await page.keyboard.press("KeyR")
-            await page.wait_for_timeout(200)
-            p4 = qa_dir / "04-action.png"
-            await iframe_el.screenshot(path=str(p4))
-            frames.append(("04 Restart / Late", p4))
-
-            child_frame = page.frames[-1] if len(page.frames) > 1 else page.main_frame
+    try:
+        async with async_playwright() as playwright:
+            browser = None
+            server = None
             try:
-                snap = await child_frame.evaluate("() => globalThis.__GAME_QA__?.snapshot?.() ?? null")
-                if isinstance(snap, dict):
-                    snapshots.append(snap)
-            except Exception:
-                pass
-        finally:
-            if server is not None:
-                server.close()
-            await browser.close()
+                async with asyncio.timeout(deadline_seconds):
+                    browser = await playwright.chromium.launch(args=CHROMIUM_ARGS)
+                    page = await browser.new_page(viewport={"width": 1280, "height": 720}, service_workers="block")
+                    server = await configure_offline_page(page, qa_dir)
+                    page.on("pageerror", lambda err: console_errors.append(f"pageerror: {err}"))
+                    page.on("console", lambda msg: console_errors.append(f"console.error: {msg.text}") if msg.type == "error" else None)
+                    await page.set_content(_host_document(game_html), wait_until="load")
+                    await page.wait_for_timeout(350)
+
+                    frame = page.frame_locator("#game-frame")
+                    p1 = qa_dir / "01-title.png"
+                    await _capture_frame(page, p1)
+                    frames.append(("01 Title", p1))
+
+                    try:
+                        box = await frame.locator("canvas, svg, main, body").first.bounding_box(timeout=5000)
+                    except PlaywrightError:
+                        box = None
+                    if not box or box["width"] < 200 or box["height"] < 150:
+                        issues.append("Game render surface is missing or collapsed.")
+
+                    await _drive_scenario(page, frame, steps[0])
+                    p2 = qa_dir / "02-start.png"
+                    await _capture_frame(page, p2)
+                    frames.append(("02 Start", p2))
+
+                    for step in steps[1:]:
+                        await _drive_scenario(page, frame, step)
+                        await page.wait_for_timeout(120)
+
+                    p3 = qa_dir / "03-active.png"
+                    await _capture_frame(page, p3)
+                    frames.append(("03 Active", p3))
+
+                    await page.mouse.click(640, 360)
+                    await page.keyboard.down("KeyD")
+                    await page.wait_for_timeout(250)
+                    await page.keyboard.up("KeyD")
+                    await page.keyboard.press("KeyR")
+                    await page.wait_for_timeout(200)
+                    p4 = qa_dir / "04-action.png"
+                    await _capture_frame(page, p4)
+                    frames.append(("04 Restart / Late", p4))
+
+                    child_frame = page.frames[-1] if len(page.frames) > 1 else page.main_frame
+                    try:
+                        snap = await child_frame.evaluate("() => globalThis.__GAME_QA__?.snapshot?.() ?? null")
+                        if isinstance(snap, dict):
+                            snapshots.append(snap)
+                    except Exception:
+                        pass
+            finally:
+                if server is not None:
+                    server.close()
+                if browser is not None:
+                    await browser.close()
+    except (TimeoutError, PlaywrightError) as exc:
+        issues.append(f"Playwright QA aborted cleanly before completion ({type(exc).__name__}).")
+        sheet_path, thumb_url = (
+            await asyncio.to_thread(_build_contact_sheet_and_thumb, frames, qa_dir)
+            if frames
+            else (Path(), "")
+        )
+        return QAReport(
+            passed=False,
+            issues=issues,
+            console_errors=len(console_errors),
+            canvas_changed=False,
+            verified_frames=len(frames),
+            contact_sheet_path=sheet_path,
+            thumbnail_data_url=thumb_url,
+            qa_snapshots=snapshots,
+        )
 
     detail_start, diff_start = _image_metrics(frames[0][1], frames[1][1])
     detail_active, diff_active = _image_metrics(frames[0][1], frames[2][1])

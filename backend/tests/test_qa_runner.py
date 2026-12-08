@@ -65,3 +65,24 @@ def test_qa_runner_rejects_frozen_game_and_sandbox_localstorage_crash(tmp_path):
     broken = asyncio.run(verify_game_html(SANDBOX_STORAGE_BUG_GAME, tmp_path / "broken"))
     assert not broken.passed
     assert broken.console_errors > 0 or any("SecurityError" in issue or "console" in issue.lower() for issue in broken.issues)
+
+
+def test_qa_runner_does_not_stall_on_hidden_play_button(tmp_path):
+    hidden_play_game = RESPONSIVE_GAME.replace(
+        "<body>",
+        "<body><button style='display:none' type='button'>Play Again</button>",
+    )
+    report = asyncio.run(verify_game_html(
+        hidden_play_game,
+        tmp_path / "hidden_play",
+        scenarios=[QAControlAction(action="click_start", hold_ms=150), QAControlAction(action="key", key="ArrowRight", hold_ms=150)],
+        deadline_seconds=8.0,
+    ))
+    assert report.passed, report.issues
+    assert report.verified_frames >= 4
+
+
+def test_qa_runner_returns_failed_report_instead_of_raising_on_timeout(tmp_path):
+    report = asyncio.run(verify_game_html(RESPONSIVE_GAME, tmp_path / "timeout", deadline_seconds=0.01))
+    assert not report.passed
+    assert any("aborted cleanly" in issue.lower() for issue in report.issues)
