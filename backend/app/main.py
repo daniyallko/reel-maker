@@ -1,4 +1,5 @@
 import asyncio
+import hashlib
 import hmac
 from contextlib import asynccontextmanager
 from functools import lru_cache
@@ -69,6 +70,46 @@ def project_access(path):
     return ProjectAccess(path)
 
 
+def _public_actor(request: Request) -> str:
+    ip = (request.headers.get("X-Reel-Client-Ip") or (request.client.host if request.client else "") or "anonymous").strip()
+    return f"ip:{hashlib.sha256(ip.encode()).hexdigest()}"
+
+
+def _requested_quota(method: str, path: str, route) -> tuple[str, int, int] | None:
+    if method == "POST" and path in {"/api/projects", "/api/studio/projects"}:
+        return ("generation", settings.generation_limit_hourly, 3600)
+    if method == "POST" and (path in {"/api/games/improve", "/api/games/builds"} or (path.startswith("/api/games/builds/") and path.endswith("/retry"))):
+        return ("generation", settings.generation_limit_hourly, 3600)
+    if (
+        method == "POST"
+        and (
+            path in {"/api/games/document", "/api/games/publish", "/api/games/drafts", "/api/games/original/share"}
+            or (path.startswith("/api/games/builds/") and path.endswith("/save"))
+        )
+    ) or (method == "PUT" and path.startswith(("/api/games/drafts/", "/api/games/original/drafts/"))):
+        return ("game-write", 30, 3600)
+    if route:
+        studio, project_id, action = route.groups()
+        is_create = method == "POST" and action is None and project_id in ({"sample", "inputs"} if studio else {"sample"})
+        if is_create or (
+            method == "POST"
+            and (
+                action in {"resume", "scene-draft", "continuity/review"}
+                or (action and action.startswith("shots/") and action.endswith("/draft"))
+            )
+        ):
+            return ("generation", settings.generation_limit_hourly, 3600)
+        if method == "POST" and action == "exports":
+            return ("export", settings.export_limit_hourly, 3600)
+        if method == "GET" and (action == "stills" or (action and "/preview/" in action and action.startswith("shots/"))):
+            return ("stills", settings.stills_limit_minute, 60)
+        if method == "POST" and studio and action and (
+            action == "assets" or (action.startswith("voice/lines/") and action.endswith("/audition"))
+        ):
+            return ("studio-media", settings.generation_limit_hourly, 3600)
+    return None
+
+
 @app.middleware("http")
 async def verify_deployed_origin(request: Request, call_next):
     secret = settings.deploy_origin_secret
@@ -77,69 +118,57 @@ async def verify_deployed_origin(request: Request, call_next):
         if not hmac.compare_digest(supplied.encode(), secret.encode()):
             return Response(status_code=403)
     path = request.url.path.rstrip("/")
-    if settings.project_access_enabled and path != "/api/health" and path.startswith(("/api/", "/media/")):
-        issuer = (settings.access_team_domain or "").rstrip("/")
-        audience = settings.access_audience
-        if not (secret and issuer and audience):
-            return Response(status_code=503)
-        actor = await dashboard.verify(request.headers.get(DASHBOARD_ASSERTION, ""), issuer, audience)
-        if actor is None:
-            return Response(status_code=401)
-        access = await asyncio.to_thread(project_access, settings.data_dir / ".studio-state" / "projects.sqlite3")
-        request.app.state.project_access = access
-        request.state.actor = actor
-        request.state.access_issuer = issuer
+    if path != "/api/health" and path.startswith(("/api/", "/media/")):
         route = STUDIO_PROJECT.fullmatch(path)
-        quota = None
-        if request.method == "POST" and path in {"/api/projects", "/api/studio/projects"}:
-            quota = ("generation", settings.generation_limit_hourly, 3600)
-        elif request.method == "POST" and (path in {"/api/games/improve", "/api/games/builds"} or (path.startswith("/api/games/builds/") and path.endswith("/retry"))):
-            quota = ("generation", settings.generation_limit_hourly, 3600)
-        elif (request.method == "POST" and path in {"/api/games/document", "/api/games/publish", "/api/games/drafts"}) or (
-            request.method == "PUT" and path.startswith("/api/games/drafts/")
-        ):
-            quota = ("game-write", 30, 3600)
-        if route:
-            studio, project_id, action = route.groups()
-            is_create = request.method == "POST" and action is None and project_id in (
-                {"sample", "inputs"} if studio else {"sample"}
-            )
-            if not is_create:
-                level = ("owner" if action and action.startswith("grants") else
-                         "edit" if studio and action and action.split("/", 1)[0] in {
-                             "scene-draft", "shots", "assets", "continuity", "voice", "music-preview", "terminal",
-                         } else
-                         "view" if request.method in {"GET", "HEAD"} else "edit")
-                if not await asyncio.to_thread(access.allows, project_id, actor, level, "studio" if studio else "trailer"):
+        quota = _requested_quota(request.method, path, route)
+        if settings.project_access_enabled:
+            issuer = (settings.access_team_domain or "").rstrip("/")
+            audience = settings.access_audience
+            if not (secret and issuer and audience):
+                return Response(status_code=503)
+            actor = await dashboard.verify(request.headers.get(DASHBOARD_ASSERTION, ""), issuer, audience)
+            if actor is None:
+                return Response(status_code=401)
+            access = await asyncio.to_thread(project_access, settings.data_dir / ".studio-state" / "projects.sqlite3")
+            request.app.state.project_access = access
+            request.state.actor = actor
+            request.state.access_issuer = issuer
+            if route:
+                studio, project_id, action = route.groups()
+                is_create = request.method == "POST" and action is None and project_id in (
+                    {"sample", "inputs"} if studio else {"sample"}
+                )
+                if not is_create:
+                    level = ("owner" if action and action.startswith("grants") else
+                             "edit" if studio and action and action.split("/", 1)[0] in {
+                                 "scene-draft", "shots", "assets", "continuity", "voice", "music-preview", "terminal",
+                             } else
+                             "view" if request.method in {"GET", "HEAD"} else "edit")
+                    if not await asyncio.to_thread(access.allows, project_id, actor, level, "studio" if studio else "trailer"):
+                        return Response(status_code=404)
+            elif path.startswith("/media/"):
+                parts = request.url.path.split("/", 3)
+                if len(parts) != 4:
                     return Response(status_code=404)
-            if is_create or request.method == "POST" and (
-                action in {"resume", "scene-draft", "continuity/review"}
-                or (action and action.startswith("shots/") and action.endswith("/draft"))
-            ):
-                quota = ("generation", settings.generation_limit_hourly, 3600)
-            elif request.method == "POST" and action == "exports":
-                quota = ("export", settings.export_limit_hourly, 3600)
-            elif request.method == "GET" and (action == "stills" or (action and "/preview/" in action and action.startswith("shots/"))):
-                quota = ("stills", settings.stills_limit_minute, 60)
-            elif request.method == "POST" and studio and action and (
-                action == "assets" or (action.startswith("voice/lines/") and action.endswith("/audition"))
-            ):
-                quota = ("studio-media", settings.generation_limit_hourly, 3600)
-        elif path.startswith("/media/"):
-            parts = request.url.path.split("/", 3)
-            if len(parts) != 4:
-                return Response(status_code=404)
-            _, _, project_id, relative = parts
-            if PUBLIC_MEDIA.fullmatch(relative):
-                permitted = await asyncio.to_thread(access.allows, project_id, actor, "view")
-            elif EDITOR_IMAGE.fullmatch(relative):
-                permitted = await asyncio.to_thread(access.allows, project_id, actor, "edit")
-            else:
-                permitted = False
-            if not permitted:
-                return Response(status_code=404)
-        if quota:
-            retry_after = await asyncio.to_thread(access.consume, actor, *quota)
+                _, _, project_id, relative = parts
+                if PUBLIC_MEDIA.fullmatch(relative):
+                    permitted = await asyncio.to_thread(access.allows, project_id, actor, "view")
+                elif EDITOR_IMAGE.fullmatch(relative):
+                    permitted = await asyncio.to_thread(access.allows, project_id, actor, "edit")
+                else:
+                    permitted = False
+                if not permitted:
+                    return Response(status_code=404)
+            quota_actor = actor
+        elif secret:
+            quota_actor = _public_actor(request)
+            request.state.public_actor = quota_actor
+            access = await asyncio.to_thread(project_access, settings.data_dir / ".studio-state" / "projects.sqlite3")
+        else:
+            quota = None
+            quota_actor = None
+        if quota and quota_actor:
+            retry_after = await asyncio.to_thread(access.consume, quota_actor, *quota)
             if retry_after:
                 return JSONResponse({"detail": "Your project request limit has been reached. Try again later."},
                                     status_code=429, headers={"Retry-After": str(retry_after)})

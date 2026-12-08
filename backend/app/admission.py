@@ -22,7 +22,13 @@ class UploadBodyLimit:
             limit = self.settings.studio_upload_mib * 1024 * 1024
         elif path == "/api/games/document":
             limit = 10 * 1024 * 1024 + 64 * 1024
-        elif path in {"/api/games/publish", "/api/games/improve", "/api/games/drafts"} or path.startswith("/api/games/drafts/"):
+        elif path in {"/api/games/builds", "/api/games/improve"}:
+            limit = 128 * 1024
+        elif (
+            path in {"/api/games/publish", "/api/games/drafts", "/api/games/original/share"}
+            or path.startswith(("/api/games/drafts/", "/api/games/original/drafts/"))
+            or (path.startswith("/api/games/builds/") and path.endswith(("/save", "/retry")))
+        ):
             limit = 96 * 1024
         elif path == "/api/projects":
             limit = self.settings.trailer_upload_mib * 1024 * 1024

@@ -9,7 +9,9 @@ from functools import partial
 from pathlib import Path
 from urllib.parse import quote, unquote, urlparse
 
-SAMPLE_SITE = Path(__file__).resolve().parents[2] / "assets" / "link2reel" / "sample-site" / "index.html"
+from app.config import BACKEND_DIR
+
+SAMPLE_SITE = BACKEND_DIR / "assets" / "link2reel" / "sample-site" / "index.html"
 
 
 def sample_site_url() -> str:

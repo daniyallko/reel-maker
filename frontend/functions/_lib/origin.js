@@ -44,11 +44,16 @@ async function verifiedAccess(request, env) {
 }
 
 export async function proxyOracle({ request, env }) {
-  if (!env.BACKEND_ORIGIN || !env.CF_ACCESS_TEAM_DOMAIN || !env.CF_ACCESS_AUD ||
-      !env.ORIGIN_ACCESS_CLIENT_ID || !env.ORIGIN_ACCESS_CLIENT_SECRET || !env.REEL_ORIGIN_SECRET) {
+  if (!env.BACKEND_ORIGIN || !env.ORIGIN_ACCESS_CLIENT_ID || !env.ORIGIN_ACCESS_CLIENT_SECRET || !env.REEL_ORIGIN_SECRET) {
     return new Response("The reel origin has not been configured.", { status: 503 });
   }
-  if (!(await verifiedAccess(request, env))) return new Response("Sign in to access the studio.", { status: 401 });
+  const accessEnabled = Boolean(env.CF_ACCESS_TEAM_DOMAIN || env.CF_ACCESS_AUD);
+  if (accessEnabled) {
+    if (!env.CF_ACCESS_TEAM_DOMAIN || !env.CF_ACCESS_AUD) {
+      return new Response("The reel origin has not been configured.", { status: 503 });
+    }
+    if (!(await verifiedAccess(request, env))) return new Response("Sign in to access the studio.", { status: 401 });
+  }
   const incoming = new URL(request.url);
   if (!["GET", "HEAD"].includes(request.method) && request.headers.get("Origin") !== incoming.origin) {
     return new Response("Invalid request origin.", { status: 403 });
@@ -72,7 +77,10 @@ export async function proxyOracle({ request, env }) {
   headers.set("CF-Access-Client-Id", env.ORIGIN_ACCESS_CLIENT_ID);
   headers.set("CF-Access-Client-Secret", env.ORIGIN_ACCESS_CLIENT_SECRET);
   headers.set("X-Reel-Origin-Secret", env.REEL_ORIGIN_SECRET);
-  headers.set("X-Reel-Dashboard-Assertion", request.headers.get("Cf-Access-Jwt-Assertion"));
+  const clientIp = request.headers.get("CF-Connecting-IP");
+  if (clientIp) headers.set("X-Reel-Client-Ip", clientIp);
+  const assertion = request.headers.get("Cf-Access-Jwt-Assertion");
+  if (accessEnabled && assertion) headers.set("X-Reel-Dashboard-Assertion", assertion);
   try {
     const upstream = await fetch(target, {
       method: request.method, headers, body: request.body, redirect: "manual", cache: "no-store",

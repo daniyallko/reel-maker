@@ -4,10 +4,9 @@ from pathlib import Path
 
 import ffmpeg
 
+from app.config import BACKEND_DIR
 from app.media.probe import media_duration
 from app.schemas import AudioTimeline, TrailerEDL, VoiceCue
-
-BACKEND_DIR = Path(__file__).resolve().parent.parent.parent
 
 
 class AudioProducer:

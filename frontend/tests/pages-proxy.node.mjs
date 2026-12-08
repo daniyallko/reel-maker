@@ -107,3 +107,42 @@ test("Pages verifies Access and preserves media, uploads, and resumable event st
   assert.equal(decoder.decode((await reader.read()).value), "id: 15\ndata: running\n\n");
   terminalController.close();
 });
+
+test("Pages supports public studio mode while keeping origin credentials, CSRF checks, and client IP forwarding", async (context) => {
+  const env = {
+    BACKEND_ORIGIN: "https://oracle.example.com",
+    ORIGIN_ACCESS_CLIENT_ID: "test-id",
+    ORIGIN_ACCESS_CLIENT_SECRET: "test-secret",
+    REEL_ORIGIN_SECRET: "test-backend-secret",
+  };
+  const calls = [];
+  context.mock.method(globalThis, "fetch", async (target, init) => {
+    calls.push({ url: new URL(target), init });
+    return Response.json({ status: "ok" });
+  });
+  const address = "https://games.example.com";
+  const ok = await proxyOracle({
+    request: new Request(`${address}/api/games/ready`, { headers: { "CF-Connecting-IP": "203.0.113.10" } }),
+    env,
+  });
+  assert.equal(ok.status, 200);
+  assert.equal(calls[0].init.headers.get("CF-Access-Client-Id"), "test-id");
+  assert.equal(calls[0].init.headers.get("X-Reel-Origin-Secret"), "test-backend-secret");
+  assert.equal(calls[0].init.headers.get("X-Reel-Client-Ip"), "203.0.113.10");
+  assert.equal(calls[0].init.headers.get("X-Reel-Dashboard-Assertion"), null);
+
+  const csrf = await proxyOracle({
+    request: new Request(`${address}/api/games/builds`, {
+      method: "POST",
+      headers: { Origin: "https://evil.example.com", "CF-Connecting-IP": "203.0.113.10" },
+    }),
+    env,
+  });
+  assert.equal(csrf.status, 403);
+
+  const halfConfigured = await proxyOracle({
+    request: new Request(`${address}/api/games/ready`),
+    env: { ...env, CF_ACCESS_TEAM_DOMAIN: "https://team.cloudflareaccess.com" },
+  });
+  assert.equal(halfConfigured.status, 503);
+});

@@ -129,3 +129,51 @@ async def test_upload_limit_counts_body_bytes_when_length_is_unknown(monkeypatch
             "Content-Type": f"multipart/form-data; boundary={boundary}",
         })
     assert response.status_code == 413
+
+
+@pytest.mark.asyncio
+async def test_original_game_mutations_enforce_body_limit_and_quota(private_studio):
+    client, store = private_studio
+    oversized = b'{"brief":"' + b"x" * (128 * 1024 + 1) + b'"}'
+    response = await client.post("/api/games/builds", content=oversized, headers={
+        **headers("owner"), "Content-Type": "application/json",
+    })
+    assert response.status_code == 413
+
+    oversized_share = b'{"build":"' + b"x" * (96 * 1024 + 1) + b'"}'
+    share_limit = await client.post("/api/games/original/share", content=oversized_share, headers={
+        **headers("owner"), "Content-Type": "application/json",
+    })
+    assert share_limit.status_code == 413
+
+    actor = actor_id(settings.access_team_domain, "owner")
+    for _ in range(30):
+        assert store.consume(actor, "game-write", 30, 3600) == 0
+    throttled = await client.post("/api/games/original/share", json={"build": "missing"}, headers=headers("owner"))
+    assert throttled.status_code == 429
+
+
+@pytest.mark.asyncio
+async def test_public_deployed_mode_enforces_origin_secret_and_per_ip_quotas(tmp_path, monkeypatch):
+    monkeypatch.setattr(settings, "data_dir", tmp_path)
+    monkeypatch.setattr(settings, "deploy_origin_secret", "origin-test-secret")
+    monkeypatch.setattr(settings, "access_team_domain", None)
+    monkeypatch.setattr(settings, "access_audience", None)
+    monkeypatch.setattr(settings, "generation_limit_hourly", 2)
+
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        assert (await client.get("/api/games/ready")).status_code == 403
+        assert (await client.get("/api/games/ready", headers={"X-Reel-Origin-Secret": "origin-test-secret"})).status_code == 200
+
+        body = {"brief": "Create a cave jumping game", "request_key": "a" * 32}
+        h1 = {"X-Reel-Origin-Secret": "origin-test-secret", "X-Reel-Client-Ip": "203.0.113.10"}
+        h2 = {"X-Reel-Origin-Secret": "origin-test-secret", "X-Reel-Client-Ip": "203.0.113.11"}
+        r1 = await client.post("/api/games/builds", json=body, headers=h1)
+        assert r1.status_code == 202
+        build_id = r1.json()["id"]
+        assert (await client.post("/api/games/builds", json={**body, "request_key": "b" * 32}, headers=h1)).status_code == 202
+        assert (await client.post("/api/games/builds", json={**body, "request_key": "c" * 32}, headers=h1)).status_code == 429
+
+        # A different visitor IP keeps its own quota and cannot read another IP's private build.
+        assert (await client.get(f"/api/games/builds/{build_id}", headers=h2)).status_code == 404
+        assert (await client.post("/api/games/builds", json={**body, "request_key": "d" * 32}, headers=h2)).status_code == 202

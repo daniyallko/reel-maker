@@ -1,0 +1,35 @@
+[Unit]
+Description=Game Maker MP4 export worker
+
+[Service]
+Type=simple
+User=gamemaker
+Group=gamemaker
+WorkingDirectory=/opt/game-maker/backend
+StateDirectory=game-maker
+Environment=HOME=/var/lib/game-maker
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+Environment=OMP_NUM_THREADS=1
+Environment=OPENBLAS_NUM_THREADS=1
+Environment=MKL_NUM_THREADS=1
+Environment=NUMEXPR_NUM_THREADS=1
+Environment=OPENCV_NUM_THREADS=1
+Environment=TOKENIZERS_PARALLELISM=false
+Environment=MALLOC_ARENA_MAX=2
+Environment=CUTLINE_DATA_DIR=/var/lib/game-maker/data
+EnvironmentFile=/etc/game-maker/backend.env
+ExecStart=/opt/game-maker/backend/.venv/bin/python -m app.studio.export_worker
+Restart=on-failure
+RestartSec=4
+KillSignal=SIGINT
+TimeoutStopSec=30
+UMask=0077
+PrivateNetwork=true
+PrivateTmp=true
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+RestrictSUIDSGID=true
+
+[Install]
+WantedBy=multi-user.target

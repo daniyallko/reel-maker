@@ -69,3 +69,31 @@ def test_event_bus_replays_ordered_events():
         assert [event.id for event in received] == [2]
         assert received[0].message == "Second"
     asyncio.run(scenario())
+
+
+def test_resolve_backend_dir_supports_non_editable_installs(tmp_path, monkeypatch):
+    from app.config import resolve_backend_dir
+
+    monkeypatch.delenv("CUTLINE_BACKEND_DIR", raising=False)
+    site_config = tmp_path / "venv" / "lib" / "python3.12" / "site-packages" / "app" / "config.py"
+    site_config.parent.mkdir(parents=True)
+    site_config.touch()
+
+    checkout = tmp_path / "opt" / "reel-maker"
+    (checkout / "backend" / "assets").mkdir(parents=True)
+
+    # Non-editable install running from backend/ resolves working directory
+    assert resolve_backend_dir(package_file=site_config, cwd=checkout / "backend") == (checkout / "backend").resolve()
+    # Non-editable install running from repo root resolves backend/
+    assert resolve_backend_dir(package_file=site_config, cwd=checkout) == (checkout / "backend").resolve()
+
+    # Editable checkout resolves directly from package location even if cwd is elsewhere
+    editable_config = checkout / "backend" / "app" / "config.py"
+    editable_config.parent.mkdir(parents=True)
+    editable_config.touch()
+    assert resolve_backend_dir(package_file=editable_config, cwd=tmp_path) == (checkout / "backend").resolve()
+
+    # Explicit override takes precedence
+    override = tmp_path / "custom-backend"
+    monkeypatch.setenv("CUTLINE_BACKEND_DIR", str(override))
+    assert resolve_backend_dir(package_file=site_config, cwd=tmp_path) == override.resolve()

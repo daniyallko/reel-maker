@@ -6,7 +6,7 @@ import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from app.config import Settings
+from app.config import BACKEND_DIR, Settings
 from app.events import EventBus
 from app.graph import build_graph
 from app.media.audio import AudioProducer
@@ -27,7 +27,6 @@ from app.schemas import (
 )
 from app.validation import UploadValidationError
 
-BACKEND_DIR = Path(__file__).resolve().parent.parent
 SAMPLE_DIR = BACKEND_DIR / "assets" / "sample"
 
 

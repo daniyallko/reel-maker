@@ -2,7 +2,8 @@ from pathlib import Path
 
 from PIL import ImageDraw, ImageFont
 
-BACKEND_DIR = Path(__file__).resolve().parent.parent.parent
+from app.config import BACKEND_DIR
+
 DISPLAY_FONT = BACKEND_DIR / "assets" / "fonts" / "Oswald-Bold.ttf"
 UI_FONT = BACKEND_DIR / "assets" / "fonts" / "PlusJakartaSans-Regular.ttf"
 SYSTEM_DISPLAY = Path("/usr/share/fonts/truetype/liberation/LiberationSansNarrow-Bold.ttf")

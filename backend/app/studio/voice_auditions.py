@@ -14,7 +14,7 @@ from typing import Annotated, Literal
 import numpy as np
 from pydantic import BaseModel, Field
 
-from app.config import get_settings
+from app.config import BACKEND_DIR, get_settings
 from app.studio.directed_reel import _select_piper_voice, load_piper_voice
 from app.studio.reel_accuracy import _quantities
 from app.studio.reel_timeline import RATE, _atomic_file
@@ -23,7 +23,7 @@ from app.studio.shot_plan import ShotPlan, ShotSpec, load_shot_plan, save_shot_p
 from app.studio.voice_direction import synthesize_directed_voice
 
 EmphasisStyle = Literal["normal", "measured", "energized"]
-DEFAULT_LOCAL_VOICE = Path(__file__).resolve().parents[2] / "data" / "localvoices" / "en_US-lessac-high.onnx"
+DEFAULT_LOCAL_VOICE = BACKEND_DIR / "data" / "localvoices" / "en_US-lessac-high.onnx"
 
 
 class VoiceLineTake(BaseModel):

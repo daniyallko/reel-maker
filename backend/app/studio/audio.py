@@ -2,11 +2,12 @@ from pathlib import Path
 
 import ffmpeg
 
+from app.config import BACKEND_DIR
 from app.media.audio import AudioProducer
 from app.media.probe import media_duration
 from app.studio.schemas import Storyboard, StudioAudio
 
-MUSIC_DIR = Path(__file__).resolve().parents[2] / "assets" / "music"
+MUSIC_DIR = BACKEND_DIR / "assets" / "music"
 MUSIC_BY_STYLE = {
     "launch": "action.wav",
     "tech_launch": "scifi.wav",

@@ -162,7 +162,7 @@ class DraftEdit(BaseModel):
 
 
 def owner(request: Request) -> str:
-    return getattr(request.state, "actor", None) or "local"
+    return getattr(request.state, "actor", None) or getattr(request.state, "public_actor", None) or "local"
 
 
 def owned_draft(db, draft_id, actor):

@@ -10,13 +10,14 @@ import tempfile
 
 from playwright.async_api import async_playwright
 
+from app.config import BACKEND_DIR
 from app.media.probe import probe_media
 from app.schemas import QAResult
 from app.studio.schemas import Storyboard, StudioAsset, StudioAudio, StudioOutput
 from app.studio.terminal import terminal_event
 from app.studio.urls import configure_offline_page, localize_motion_html
 
-SAMPLE_OUTPUT = Path(__file__).resolve().parents[2] / "assets" / "link2reel" / "sample-output"
+SAMPLE_OUTPUT = BACKEND_DIR / "assets" / "link2reel" / "sample-output"
 SFX_FILES = {"whoosh": ("whoosh.wav", 0.35), "pop": ("pop.wav", 0.35), "bass_drop": ("drop.wav", 0.45)}
 
 
@@ -131,7 +132,7 @@ def build_mix_command(project_dir: Path, storyboard: Storyboard, voice: Path, mu
                       output: Path, piped: bool = False, mixed: bool = False, embedded_captions: bool = False) -> list[str]:
     frames = project_dir / "frames" / "frame-%06d.png"
     subtitle_path = str(captions).replace(":", "\\:").replace("'", "\\'")
-    sfx_dir = Path(__file__).resolve().parents[2] / "assets" / "music" / "sfx"
+    sfx_dir = BACKEND_DIR / "assets" / "music" / "sfx"
     sfx_inputs = []
     sfx_input_indexes = {}
     sfx_filters = []

@@ -1,11 +1,30 @@
 from functools import lru_cache
+import os
 from pathlib import Path
 from typing import Literal
 
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-BACKEND_DIR = Path(__file__).resolve().parent.parent
+
+def resolve_backend_dir(package_file: str | Path | None = None, cwd: Path | None = None) -> Path:
+    """Locate the backend directory holding assets for editable and wheel installs."""
+    override = os.environ.get("CUTLINE_BACKEND_DIR")
+    if override:
+        return Path(override).resolve()
+    package_root = Path(package_file or __file__).resolve().parent.parent
+    if (package_root / "assets").is_dir():
+        return package_root
+    base = (cwd or Path.cwd()).resolve()
+    for candidate in (base, *base.parents):
+        if (candidate / "assets").is_dir():
+            return candidate
+        if (candidate / "backend" / "assets").is_dir():
+            return candidate / "backend"
+    return package_root
+
+
+BACKEND_DIR = resolve_backend_dir()
 ANTIGRAVITY_MODEL = "gemini-4-hydrogen-xhigh"
 
 
