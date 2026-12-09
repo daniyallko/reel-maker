@@ -54,6 +54,17 @@ def test_workspace_preparation_copies_kit_skills_and_optional_threejs(tmp_path):
                 "const s = globalThis.ArcadeKit.safeStorage('g');"
                 "s.set('hi', 42);"
                 "if (s.get('hi') !== 42) process.exit(1);"
+                "const listeners = {};"
+                "globalThis.addEventListener = (ev, fn) => { (listeners[ev] ||= []).push(fn); };"
+                "const fakeCanvas = { getBoundingClientRect: () => ({ left:0, top:0, width:1280, height:720 }), width:1280, height:720, addEventListener() {}, focus() {} };"
+                "const inp = globalThis.ArcadeKit.createInput(fakeCanvas);"
+                "listeners.keydown.forEach((fn) => fn({ code: 'KeyD', preventDefault() {} }));"
+                "if (!inp.isDown('KeyD')) process.exit(2);"
+                "listeners.blur.forEach((fn) => fn());"
+                "if (inp.isDown('KeyD')) process.exit(3);"
+                "const aud = globalThis.ArcadeKit.createAudioEngine();"
+                "listeners.message.forEach((fn) => fn({ data: { type: 'STUDIO_VOLUME', volume: 25 } }));"
+                "if (aud.getVolume() !== 25) process.exit(4);"
             ),
         ],
         capture_output=True,

@@ -59,6 +59,10 @@ def test_qa_runner_passes_responsive_game_and_generates_sheet_and_thumbnail(tmp_
         assert sheet.size == (1280, 768)
     assert report.thumbnail_data_url.startswith("data:image/jpeg;base64,")
     assert len(base64.b64decode(report.thumbnail_data_url.split(",", 1)[1])) > 1000
+    stages = {snap.get("stage"): snap for snap in report.qa_snapshots}
+    assert stages.get("01 Title", {}).get("phase") == "title"
+    assert stages.get("03 Active", {}).get("phase") == "playing"
+    assert (stages.get("03 Active", {}).get("score") or 0) > 0
 
 
 def test_qa_runner_rejects_frozen_game_and_sandbox_localstorage_crash(tmp_path):

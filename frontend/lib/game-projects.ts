@@ -10,7 +10,10 @@ type LibraryKind = Playable["kind"] | "original";
 export type HistoryItem = { revision: number; created: number };
 type Saved = { id: string; revision: number; current: number; history: HistoryItem[]; game: Playable };
 export type GameLibrary = {
-  drafts: { id: string; title: string; kind: LibraryKind; revision: number; updated: number }[];
+  drafts: {
+    id: string; title: string; kind: LibraryKind; revision: number; updated: number;
+    thumbnail_url?: string | null; genre?: string | null;
+  }[];
   shares: { id: string; title: string; kind: LibraryKind; draft: string | null; created: number }[];
 };
 

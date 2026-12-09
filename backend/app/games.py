@@ -187,7 +187,12 @@ def list_drafts(request: Request):
     actor = owner(request)
     with game_db() as db:
         drafts = db.execute("""
-            SELECT id, title, kind, current AS revision, updated FROM game_drafts WHERE owner = ? ORDER BY updated DESC
+            SELECT d.id, d.title, d.kind, d.current AS revision, d.updated,
+                   CASE WHEN d.kind = 'original' THEN json_extract(v.spec, '$.thumbnail_url') ELSE NULL END AS thumbnail_url,
+                   CASE WHEN d.kind = 'original' THEN json_extract(v.spec, '$.genre') ELSE NULL END AS genre
+            FROM game_drafts d
+            LEFT JOIN game_draft_versions v ON v.draft = d.id AND v.revision = d.current
+            WHERE d.owner = ? ORDER BY d.updated DESC
         """, (actor,)).fetchall()
         shares = db.execute("""
             SELECT s.id, s.draft, s.created, json_extract(g.spec, '$.title') AS title, json_extract(g.spec, '$.kind') AS kind

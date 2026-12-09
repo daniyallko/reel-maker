@@ -196,6 +196,10 @@ function PackageView({ game, buildId, initialDraftId, saved, reload, selectRevis
   const [reviseStatus, setReviseStatus] = useState<"Building" | "Auto-continuing" | "Ready" | "Failed" | "Canceled">("Building");
 
   useEffect(() => {
+    setShare("");
+  }, [game.build_id]);
+
+  useEffect(() => {
     if (!reviseJobId) return;
     let active = true;
     let cursor = 0;
@@ -223,6 +227,7 @@ function PackageView({ game, buildId, initialDraftId, saved, reload, selectRevis
           setReviseJobId(null);
           setEditOpen(false);
           setInstructions("");
+          setShare("");
           reload?.();
         } else {
           setReviseStatus(next.status === "cancelled" ? "Canceled" : "Failed");
@@ -281,6 +286,16 @@ function PackageView({ game, buildId, initialDraftId, saved, reload, selectRevis
     });
   }
 
+  function cancelRevision() {
+    if (!reviseJobId) return;
+    const jobId = reviseJobId;
+    return operation(async () => {
+      await gameRequest("builds/" + jobId, undefined, "DELETE");
+      setReviseStatus("Canceled");
+      setReviseJobId(null);
+    });
+  }
+
   return <>
     <header className="hero-copy arcade-heading">
       <h1>{game.title}</h1>
@@ -292,7 +307,7 @@ function PackageView({ game, buildId, initialDraftId, saved, reload, selectRevis
       {buildId && !draftId && <button type="button" disabled={working} onClick={() => void save()}>Save to Projects</button>}
       {draftId && <Link href={"/game/?draft=" + draftId}>Open saved draft</Link>}
       {saved && <button type="button" onClick={() => setEditOpen((value) => !value)}>{editOpen ? "Close AI editor" : "Edit with AI"}</button>}
-      <button type="button" disabled={working} onClick={() => void publish()}>Share game</button>
+      <button type="button" disabled={working || (saved != null && saved.revision !== saved.current)} onClick={() => void publish()}>Share game</button>
     </div>}
     {saved && <label className="original-revision-field">Saved revision <select value={saved.revision}
       onChange={(event) => selectRevision?.(Number(event.target.value))}>{saved.history.map((item) =>
@@ -301,6 +316,7 @@ function PackageView({ game, buildId, initialDraftId, saved, reload, selectRevis
       <a href={share} target="_blank" rel="noreferrer">Open shared game ↗</a></div>}
     {error && <p role="alert" className="arcade-message arcade-error">{error}</p>}
     {reviseEntries.length > 0 && <GameBuildTerminal title="AI revision log" entries={reviseEntries} status={reviseStatus} />}
+    {reviseJobId && <div className="arcade-toolbar"><button type="button" disabled={working} onClick={() => void cancelRevision()}>Cancel revision</button></div>}
     {editOpen && saved && <form className="arcade-editor glass html5-revise" onSubmit={(event) => void submitRevision(event)}>
       <fieldset disabled={working || Boolean(reviseJobId) || saved.revision !== saved.current}>
         <label>Describe improvements

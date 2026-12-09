@@ -62,8 +62,11 @@ export default function ProjectLibrary() {
         {!games && !gameError && <p role="status">Loading games…</p>}
         {games && !games.drafts.length && <p>Save a draft from either game editor to add it here.</p>}
         {!!games?.drafts.length && <ul>
-          {games.drafts.map((draft) => <li key={draft.id}><Link href={gameEditor(draft.kind, draft.id)}>{draft.title}</Link>
-            <small>{draft.kind} · Revision {draft.revision}</small></li>)}
+          {games.drafts.map((draft) => <li key={draft.id}>
+            {draft.thumbnail_url && <img className="project-game-thumb" src={draft.thumbnail_url} alt="" />}
+            <Link href={gameEditor(draft.kind, draft.id)}>{draft.title}</Link>
+            <small>{draft.genre || draft.kind} · Revision {draft.revision}</small>
+          </li>)}
         </ul>}
         {!!games?.shares.length && <><h3>Active share links</h3><ul>
           {games.shares.map((share) => <li key={share.id}><Link href={gamePlayer(share.kind, share.id)}>{share.title}</Link>

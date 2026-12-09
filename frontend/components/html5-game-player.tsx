@@ -24,6 +24,10 @@ export function Html5GamePlayer({ game, onFrame }: { game: OriginalGame; onFrame
   }, [muted]);
 
   useEffect(() => {
+    frameRef.current?.contentWindow?.postMessage({ type: "STUDIO_VOLUME", volume: game.music_volume }, "*");
+  }, [game.music_volume]);
+
+  useEffect(() => {
     function handleWindowBlur() {
       if (document.activeElement === frameRef.current) {
         focusedRef.current = true;
@@ -54,6 +58,7 @@ export function Html5GamePlayer({ game, onFrame }: { game: OriginalGame; onFrame
 
   function toggleFullscreen() {
     void stageRef.current?.requestFullscreen?.().catch(() => {});
+    focusGame();
   }
 
   return (
@@ -79,6 +84,7 @@ export function Html5GamePlayer({ game, onFrame }: { game: OriginalGame; onFrame
           onLoad={() => {
             onFrame?.(true);
             frameRef.current?.contentWindow?.postMessage({ type: "STUDIO_MUTE", muted }, "*");
+            frameRef.current?.contentWindow?.postMessage({ type: "STUDIO_VOLUME", volume: game.music_volume }, "*");
             if (focusedRef.current) focusGame();
           }}
         />

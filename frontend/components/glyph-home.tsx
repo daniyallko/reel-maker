@@ -258,9 +258,9 @@ export function GlyphHome({ mode = "reel" }: { mode?: "reel" | "game" }) {
 
       <main className="glyph-stage">
         <div className="hero-copy">
-          <p className="hero-eyebrow">{STUDIO_NAME} / {isGame ? "2D GAME STUDIO" : "CINEMATIC STORY STUDIO"}</p>
+          <p className="hero-eyebrow">{STUDIO_NAME} / {isGame ? "HTML5 GAME STUDIO" : "CINEMATIC STORY STUDIO"}</p>
           <h1>Your story. <span>{isGame ? "Make it playable." : "Cut like a film."}</span></h1>
-          <p>{isGame ? "Turn an idea or a document into a playable 2D adventure." : "Links, ideas, PDFs, and images become cinematic vertical reels with narration, motion, and a finished press kit."}</p>
+          <p>{isGame ? "Turn an idea or a document into a playable browser game." : "Links, ideas, PDFs, and images become cinematic vertical reels with narration, motion, and a finished press kit."}</p>
           {isGame ? <nav className="arcade-home-links" aria-label="Studio links"><Link href="/projects/">Projects</Link><Link href="/reels/">Reel Studio</Link><Link href="/puzzles/">Puzzle Games</Link></nav> :
             <Link className="mt-3 inline-block underline underline-offset-4" href="/projects/">Projects</Link>}
         </div>
@@ -277,7 +277,7 @@ export function GlyphHome({ mode = "reel" }: { mode?: "reel" | "game" }) {
               maxLength={30000}
             />
           </div>
-          <p className="source-guidance">{isGame ? "Choose a game mode and create a level, or try the demo below." : "Start with a URL, topic, or rough idea. Add source files for richer evidence."}</p>
+          <p className="source-guidance">{isGame ? "Choose a game style and build a playable game, or try the demo below." : "Start with a URL, topic, or rough idea. Add source files for richer evidence."}</p>
 
           <div className="source-upload">
             <input id="source-files" type="file" multiple accept={isGame ? ".pdf,.docx,.txt,.md" : ".pdf,.docx,.txt,.md,.png,.jpg,.jpeg,.webp"} disabled={!isGame && capabilities?.attachments === false}
@@ -331,7 +331,7 @@ export function GlyphHome({ mode = "reel" }: { mode?: "reel" | "game" }) {
 
           {isGame && <p className="provider-notice">Antigravity designs and playtests a new game with original art and sound.</p>}
           <div className="composer-actions">
-            <button type="submit" className="send-button" disabled={!hasSource || pending !== null}>{isGame ? pending === "game" ? "Building your level…" : "Create game" : pending === "url" ? "Building your film…" : "Create my film"}</button>
+            <button type="submit" className="send-button" disabled={!hasSource || pending !== null}>{isGame ? pending === "game" ? "Building your game…" : "Create game" : pending === "url" ? "Building your film…" : "Create my film"}</button>
           </div>
           {isGame && buildEntries.length > 0 && <GameBuildTerminal entries={buildEntries} status={buildStatus} />}
           {!isGame && pending && <p className="composer-status" role="status">{pending === "sample" ? "Loading the portfolio reel…" : "Starting the studio…"}</p>}

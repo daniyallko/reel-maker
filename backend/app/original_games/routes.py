@@ -119,8 +119,11 @@ def revise_build(draft_id: str, body: ReviseRequest, request: Request):
             raise HTTPException(404, "Original game draft not found.")
         if draft["current"] != body.base_revision:
             raise HTTPException(409, "Reload the latest saved revision before requesting changes.")
-        previous = db.execute("SELECT spec FROM game_draft_versions WHERE draft=? AND revision=?",
-                              (draft_id, draft["current"])).fetchone()[0]
+        prev_row = db.execute("SELECT spec FROM game_draft_versions WHERE draft=? AND revision=?",
+                              (draft_id, draft["current"])).fetchone()
+        if prev_row is None:
+            raise HTTPException(404, "Game revision not found.")
+        previous = prev_row[0]
     try:
         package = Package.model_validate_json(previous)
     except ValidationError as error:
@@ -141,7 +144,7 @@ def revise_build(draft_id: str, body: ReviseRequest, request: Request):
     )
     try:
         build_id = storage.submit_revision(
-            actor, draft_id, body.base_revision, body.instructions, body.request_key, req, checkpoint.model_dump_json()
+            actor, draft_id, body.request_key, req, checkpoint.model_dump_json()
         )
     except OverflowError as error:
         raise HTTPException(429, str(error)) from error
@@ -158,8 +161,11 @@ def publish_original(source: PackageSource, request: Request):
             draft = owned_draft(db, source.draft, actor)
             if draft["kind"] != "original":
                 raise HTTPException(404, "Original game draft not found.")
-            spec = db.execute("SELECT spec FROM game_draft_versions WHERE draft=? AND revision=?",
-                              (source.draft, draft["current"])).fetchone()[0]
+            spec_row = db.execute("SELECT spec FROM game_draft_versions WHERE draft=? AND revision=?",
+                                  (source.draft, draft["current"])).fetchone()
+            if spec_row is None:
+                raise HTTPException(404, "Game revision not found.")
+            spec = spec_row[0]
             draft_id = source.draft
         else:
             row = owned_build(db, source.build, actor)

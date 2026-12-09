@@ -109,7 +109,7 @@ def submit(actor, spec: BuildRequest):
     return build_id
 
 
-def submit_revision(actor: str, draft_id: str, base_revision: int, instructions: str, request_key: str,
+def submit_revision(actor: str, draft_id: str, request_key: str,
                     spec: BuildRequest, initial_checkpoint_json: str) -> str:
     with game_db() as db:
         db.execute("BEGIN IMMEDIATE")
@@ -140,8 +140,14 @@ def cancel(build_id, actor):
         """, (time.time(), build_id, actor))
 
 
+def is_revision_current(draft_id: str, owner: str, base_revision: int) -> bool:
+    with game_db() as db:
+        row = db.execute("SELECT current FROM game_drafts WHERE id=? AND owner=?", (draft_id, owner)).fetchone()
+        return row is not None and row["current"] == base_revision
+
+
 def can_retry(row):
-    return row["state"] in {"failed", "cancelled"}
+    return row["state"] in {"failed", "cancelled"} and row["error_code"] != "stale_revision"
 
 
 def retry(build_id, actor):
@@ -150,6 +156,8 @@ def retry(build_id, actor):
         row = row_for(db, build_id, actor)
         if row is None or row["state"] not in {"failed", "cancelled"}:
             return False
+        if row["error_code"] == "stale_revision":
+            raise ValueError("Reload the latest saved revision before retrying changes.")
         _check_queue_capacity(db, actor)
         db.execute("""
             UPDATE game_builds SET state='queued', attempt=attempt+1, queued=?, started=NULL, finished=NULL, error=NULL

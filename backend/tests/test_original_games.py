@@ -136,6 +136,13 @@ def test_full_build_repair_loop_save_revise_and_publish(build_client, monkeypatc
 
     draft_data = build_client.get(f"/api/games/drafts/{draft_id}").json()
     assert draft_data["current"] == 2 and draft_data["game"]["title"] == "Pulse Drift Deluxe"
+    listed = build_client.get("/api/games/drafts").json()["drafts"]
+    assert listed[0]["id"] == draft_id
+    assert listed[0]["thumbnail_url"].startswith("data:image/jpeg;base64,")
+    assert listed[0]["genre"] == "shooter"
+    status_data = build_client.get(f"/api/games/builds/{job_id}").json()
+    assert not any(ev["stage"] == "visual_critic" for ev in status_data["events"])
+    assert any(ev["stage"] == "visual_review" for ev in status_data["events"])
 
     share_id = build_client.post("/api/games/original/share", json={"draft": draft_id}).json()["id"]
     assert build_client.get(f"/api/games/published/{share_id}").json()["version"] == 3
@@ -284,3 +291,54 @@ def test_worker_triggers_repair_on_initial_schema_error_and_ignores_corrupt_mani
     done = build_client.get(f"/api/games/builds/{job_id}").json()
     assert done["status"] == "complete", done["error"]
     assert studio_calls == 3 and qa_calls == 2
+
+
+def test_worker_aborts_stale_revision_before_invoking_studio_and_disables_retry(build_client, monkeypatch):
+    def fake_provider(_settings):
+        raise AssertionError("AntigravityProvider should not run when draft revision is already stale")
+
+    job_id = create(build_client, "Build initial draft", 10)
+    # Run initial happy build using monkeypatched provider cleanly
+    run_count = 0
+    class OnePassProvider:
+        def __init__(self, settings): pass
+        async def generate(self, prompt, pictures=(), *, stage, schema):
+            if stage == "visual_review":
+                return VisualCritique(passed=True, scores={"visual_craft": 9, "readability": 9, "hud_and_ui": 9, "gameplay_dynamism": 9, "prompt_fidelity": 9}).model_dump_json()
+            return SAMPLE_BLUEPRINT.model_dump_json()
+        async def run_game_studio(self, prompt, workspace, *, stage, schema, timeout_seconds=None):
+            from pathlib import Path
+            nonlocal run_count
+            run_count += 1
+            (Path(workspace) / "src").mkdir(exist_ok=True)
+            (Path(workspace) / "src" / "index.html").write_text("<html><body><canvas></canvas></body></html>", encoding="utf-8")
+            return BuildArtifact(
+                entry_file="src/index.html", title="Race Base", premise="Escape.", objective="Survive.",
+                genre="shooter", controls=[ControlBinding(label="Move", keys="WASD")],
+            ).model_dump_json()
+
+    from app.original_games.qa_runner import QAReport
+    async def ok_verify(html, workspace, scenarios=None):
+        from pathlib import Path
+        sheet = Path(workspace) / "qa-sheet.png"
+        sheet.write_bytes(b"PNG")
+        return QAReport(passed=True, console_errors=0, canvas_changed=True, verified_frames=4, contact_sheet_path=sheet, thumbnail_data_url="data:image/jpeg;base64,AA==")
+
+    monkeypatch.setattr(worker, "AntigravityProvider", OnePassProvider)
+    monkeypatch.setattr(worker, "verify_game_html", ok_verify)
+    run_worker_once(job_id)
+    draft_id = build_client.post(f"/api/games/builds/{job_id}/save").json()["id"]
+
+    # Queue revision against base_revision=1, then simulate concurrent update advancing draft to current=2
+    rev_id = build_client.post(f"/api/games/original/drafts/{draft_id}/revise", json={
+        "base_revision": 1, "instructions": "Will become stale.", "request_key": "8" * 32,
+    }).json()["id"]
+    with game_storage.game_db() as db:
+        db.execute("UPDATE game_drafts SET current=2 WHERE id=?", (draft_id,))
+
+    monkeypatch.setattr(worker, "AntigravityProvider", fake_provider)
+    run_worker_once(rev_id)
+    stale_status = build_client.get(f"/api/games/builds/{rev_id}").json()
+    assert stale_status["status"] == "failed"
+    assert stale_status["can_retry"] is False
+    assert build_client.post(f"/api/games/builds/{rev_id}/retry", json={}).status_code == 422

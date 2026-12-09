@@ -24,6 +24,10 @@ from .studio_kit import prepare_game_workspace
 logger = logging.getLogger(__name__)
 
 
+class StaleRevisionError(RuntimeError):
+    pass
+
+
 class RevisionContext(Contract):
     draft_id: str
     base_revision: int
@@ -46,12 +50,19 @@ def _blueprint_prompt(request: BuildRequest, rev: RevisionContext | None) -> str
     }
     if rev:
         payload["revision_instructions"] = rev.instructions
+        heading = (
+            "Plan a focused delta GameBlueprint update for this revision, preserving the existing core architecture, "
+            "controls, and aesthetic while integrating the requested additions cleanly.\n"
+        )
+    else:
+        heading = (
+            "Design an extraordinary standalone browser game blueprint matching this request. "
+            "Choose the best rendering_stack (canvas2d, webgl2, or threejs for 3D) and camera_view. "
+            "Include vivid art direction, Web Audio sound/music cues, clear controls, and qa_scenarios.\n"
+        )
     return skilled_prompt(
         "game_blueprint",
-        "Design an extraordinary standalone browser game blueprint matching this request. "
-        "Choose the best rendering_stack (canvas2d, webgl2, or threejs for 3D) and camera_view. "
-        "Include vivid art direction, Web Audio sound/music cues, clear controls, and qa_scenarios.\n"
-        + json.dumps(payload, ensure_ascii=False),
+        heading + json.dumps(payload, ensure_ascii=False),
     )
 
 
@@ -62,8 +73,9 @@ def _studio_prompt(workspace: Path, blueprint: GameBlueprint, rev: RevisionConte
     ]
     if rev:
         lines.append(
-            f"IMPORTANT REVISION TASK: `src/index.html` currently contains the existing working game. Read `revision.txt` "
-            f"({rev.instructions!r}) and upgrade the existing game cleanly without breaking core controls or responsiveness."
+            f"IMPORTANT REVISION TASK: `src/index.html` holds the already-bundled working HTML5 game. Read `revision.txt` "
+            f"({rev.instructions!r}) and surgically patch or refactor `src/index.html` so all working controls, HUD, audio, "
+            "and gameplay stay intact while adding the requested improvements."
         )
     if repair_note:
         lines.append(
@@ -106,6 +118,8 @@ async def build_package(row, lease):
     rev = progress.revision_context
 
     if rev:
+        if not await asyncio.to_thread(storage.is_revision_current, rev.draft_id, row["owner"], rev.base_revision):
+            raise StaleRevisionError("Draft was modified concurrently before this revision started; reload the latest revision and try again.")
         await terminal_event("sources", "status", f"Preparing AI revision #{rev.base_revision + 1}: {rev.instructions[:140]}")
     else:
         await terminal_event("sources", "status", f"Read {len(request.brief):,} characters for this game brief.")
@@ -196,7 +210,7 @@ async def build_package(row, lease):
                 repair_note = "Playwright QA failures:\n- " + "\n- ".join(qa_report.issues)
                 continue
 
-            await terminal_event("visual_critic", "status", "Reviewing gameplay contact sheet with multimodal visual critic.")
+            await terminal_event("visual_review", "status", "Reviewing gameplay contact sheet with multimodal visual critic.")
             critique = VisualCritique.model_validate_json(await blueprint_provider.generate(
                 _critic_prompt(blueprint, qa_report.qa_snapshots),
                 pictures=(qa_report.contact_sheet_path,),
@@ -299,7 +313,7 @@ async def process(row, lease):
                 count, delay = retry
                 await terminal_event("resume", "status", f"{message} Auto-continue {count}/{len(storage.AUTO_RETRY_DELAYS)} in {delay}s.")
             else:
-                code = "retries_exhausted" if recoverable else "failed"
+                code = "stale_revision" if isinstance(failure, StaleRevisionError) else ("retries_exhausted" if recoverable else "failed")
                 if not isinstance(failure, (RuntimeError, ValueError, OSError, sqlite3.Error)):
                     logger.exception("Unexpected original game build failure")
                 if await asyncio.to_thread(storage.finish, build_id, lease, "failed", message, code):

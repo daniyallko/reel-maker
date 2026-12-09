@@ -119,6 +119,16 @@ async def _focus_iframe(page) -> None:
         pass
 
 
+async def _read_qa_snapshot(page, stage: str, snapshots: list[dict]) -> None:
+    child_frame = page.frames[-1] if len(page.frames) > 1 else page.main_frame
+    try:
+        snap = await child_frame.evaluate("() => globalThis.__GAME_QA__?.snapshot?.() ?? null")
+        if isinstance(snap, dict):
+            snapshots.append({**snap, "stage": stage})
+    except Exception:
+        pass
+
+
 async def _capture_frame(page, path: Path) -> None:
     await page.screenshot(path=str(path), animations="allow", timeout=20000)
 
@@ -207,6 +217,7 @@ async def verify_game_html(
                     p1 = qa_dir / "01-title.png"
                     await _capture_frame(page, p1)
                     frames.append(("01 Title", p1))
+                    await _read_qa_snapshot(page, "01 Title", snapshots)
 
                     try:
                         box = await frame.locator("canvas, svg, main, body").first.bounding_box(timeout=5000)
@@ -227,6 +238,7 @@ async def verify_game_html(
                     p3 = qa_dir / "03-active.png"
                     await _capture_frame(page, p3)
                     frames.append(("03 Active", p3))
+                    await _read_qa_snapshot(page, "03 Active", snapshots)
 
                     await page.mouse.click(640, 360)
                     await page.keyboard.down("KeyD")
@@ -237,14 +249,7 @@ async def verify_game_html(
                     p4 = qa_dir / "04-action.png"
                     await _capture_frame(page, p4)
                     frames.append(("04 Restart / Late", p4))
-
-                    child_frame = page.frames[-1] if len(page.frames) > 1 else page.main_frame
-                    try:
-                        snap = await child_frame.evaluate("() => globalThis.__GAME_QA__?.snapshot?.() ?? null")
-                        if isinstance(snap, dict):
-                            snapshots.append(snap)
-                    except Exception:
-                        pass
+                    await _read_qa_snapshot(page, "04 Restart / Late", snapshots)
             finally:
                 if server is not None:
                     server.close()

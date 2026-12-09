@@ -60,7 +60,17 @@ describe("Html5GamePlayer and Edit with AI studio", () => {
     const postSpy = vi.fn();
     const focusSpy = vi.fn();
     Object.defineProperty(frame, "contentWindow", { value: { postMessage: postSpy, focus: focusSpy }, configurable: true });
+    // Trigger load again with contentWindow present to verify mute + music_volume postMessage
+    fireEvent.load(frame);
+    expect(postSpy).toHaveBeenCalledWith({ type: "STUDIO_VOLUME", volume: 65 }, "*");
+
     const domFocusSpy = vi.spyOn(frame, "focus");
+    const fsSpy = vi.fn().mockResolvedValue(undefined);
+    const stageEl = document.querySelector(".html5-stage") as HTMLElement;
+    stageEl.requestFullscreen = fsSpy;
+    fireEvent.click(screen.getByRole("button", { name: "Fullscreen" }));
+    expect(fsSpy).toHaveBeenCalled();
+    expect(domFocusSpy).toHaveBeenCalled();
     // Clicking directly inside cross-origin iframe blurs parent window with activeElement === iframe
     Object.defineProperty(document, "activeElement", { value: frame, configurable: true });
     fireEvent(window, new Event("blur"));
@@ -109,15 +119,19 @@ describe("Html5GamePlayer and Edit with AI studio", () => {
     }
   });
 
-  it("submits Edit with AI prompt and polls build revision cleanly", async () => {
+  it("submits Edit with AI prompt, clears stale share URL, and supports canceling a running revision", async () => {
     gameRequestMock
       .mockResolvedValueOnce({ id: "aaaaaaaaaaaaaaaaaaaaaa", revision: 1, current: 1, history: [{ revision: 1, created: 1 }], game: SAMPLE_GAME })
+      .mockResolvedValueOnce({ id: "sharev1id1111111111111" })
       .mockResolvedValueOnce({ id: "revbuildid222222222222" })
-      .mockResolvedValueOnce({ status: "complete", attempt: 1, error: null, events: [{ sequence: 1, timestamp: 1, stage: "playtest", kind: "result", text: "Passed" }], draft: "aaaaaaaaaaaaaaaaaaaaaa" })
-      .mockResolvedValueOnce({ id: "aaaaaaaaaaaaaaaaaaaaaa", revision: 2, current: 2, history: [{ revision: 2, created: 2 }, { revision: 1, created: 1 }], game: { ...SAMPLE_GAME, title: "Solar Glider II" } });
+      .mockResolvedValueOnce({ status: "complete", attempt: 1, error: null, events: [{ sequence: 1, timestamp: 1, stage: "visual_review", kind: "result", text: "Passed" }], draft: "aaaaaaaaaaaaaaaaaaaaaa" })
+      .mockResolvedValueOnce({ id: "aaaaaaaaaaaaaaaaaaaaaa", revision: 2, current: 2, history: [{ revision: 2, created: 2 }, { revision: 1, created: 1 }], game: { ...SAMPLE_GAME, build_id: "cccccccccccccccccccccc", title: "Solar Glider II" } });
 
     render(<OriginalGameStudio />);
     await screen.findByRole("heading", { name: "Solar Glider" });
+    fireEvent.click(screen.getByRole("button", { name: "Share game" }));
+    await screen.findByDisplayValue(/sharev1id1111111111111/);
+
     fireEvent.click(screen.getByRole("button", { name: "Edit with AI" }));
     fireEvent.change(screen.getByLabelText("Describe improvements"), { target: { value: "Add wind gusts and boss totem." } });
     fireEvent.click(screen.getByRole("button", { name: "Build revision" }));
@@ -127,5 +141,18 @@ describe("Html5GamePlayer and Edit with AI studio", () => {
       expect.objectContaining({ base_revision: 1, instructions: "Add wind gusts and boss totem." }),
     ));
     await screen.findByRole("heading", { name: "Solar Glider II" });
+    expect(screen.queryByDisplayValue(/sharev1id1111111111111/)).not.toBeInTheDocument();
+
+    // Start another revision that stays queued and cancel it cleanly
+    gameRequestMock
+      .mockResolvedValueOnce({ id: "revbuildid444444444444" })
+      .mockResolvedValueOnce({ status: "running", attempt: 1, error: null, events: [], draft: "aaaaaaaaaaaaaaaaaaaaaa" })
+      .mockResolvedValueOnce(undefined);
+    fireEvent.click(screen.getByRole("button", { name: "Edit with AI" }));
+    fireEvent.change(screen.getByLabelText("Describe improvements"), { target: { value: "Cancel this revision test." } });
+    fireEvent.click(screen.getByRole("button", { name: "Build revision" }));
+    const cancelBtn = await screen.findByRole("button", { name: "Cancel revision" });
+    fireEvent.click(cancelBtn);
+    await waitFor(() => expect(gameRequestMock).toHaveBeenCalledWith("builds/revbuildid444444444444", undefined, "DELETE"));
   });
 });

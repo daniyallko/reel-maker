@@ -87,13 +87,18 @@ function createLoop({ fixedDt = 1 / 60, maxFrameDt = 0.05, update, render }) {
   };
 }
 
-function createAudioEngine({ bpm = 122, scale = [261.63, 293.66, 329.63, 392.0, 440.0, 523.25] } = {}) {
+function createAudioEngine({ bpm = 122, volume: initialVolume = 65, scale = [261.63, 293.66, 329.63, 392.0, 440.0, 523.25] } = {}) {
   let ctx = null;
   let master = null;
   let muted = false;
+  let volume = Math.max(0, Math.min(100, Number(initialVolume) || 0));
   let musicPlaying = false;
   let musicTimer = 0;
   let step = 0;
+
+  function masterLevel() {
+    return muted ? 0 : (volume / 100) * 0.45;
+  }
 
   function ensure() {
     if (muted) return null;
@@ -102,7 +107,7 @@ function createAudioEngine({ bpm = 122, scale = [261.63, 293.66, 329.63, 392.0, 
       if (!AudioCtx) return null;
       ctx = new AudioCtx();
       master = ctx.createGain();
-      master.gain.value = 0.32;
+      master.gain.value = masterLevel();
       master.connect(ctx.destination);
     }
     if (ctx.state === "suspended") {
@@ -151,16 +156,24 @@ function createAudioEngine({ bpm = 122, scale = [261.63, 293.66, 329.63, 392.0, 
 
   function setMuted(next) {
     muted = Boolean(next);
-    if (master && ctx) master.gain.setTargetAtTime(muted ? 0 : 0.32, ctx.currentTime, 0.02);
+    if (master && ctx) master.gain.setTargetAtTime(masterLevel(), ctx.currentTime, 0.02);
+  }
+
+  function setVolume(next) {
+    volume = Math.max(0, Math.min(100, Number(next) || 0));
+    if (master && ctx) master.gain.setTargetAtTime(masterLevel(), ctx.currentTime, 0.02);
   }
 
   globalThis.addEventListener?.("message", (event) => {
     if (event?.data?.type === "STUDIO_MUTE") setMuted(Boolean(event.data.muted));
+    else if (event?.data?.type === "STUDIO_VOLUME") setVolume(event.data.volume);
   });
 
   return {
     unlock: ensure,
     setMuted,
+    setVolume,
+    getVolume: () => volume,
     isMuted: () => muted,
     sfx(kind = "pickup") {
       if (kind === "shoot") tone(620, 0.08, "sawtooth", 0.12, 220);
@@ -229,6 +242,15 @@ function createInput(canvas, onFirstGesture) {
   });
   globalThis.addEventListener("pointermove", (event) => toCanvasCoords(event.clientX, event.clientY));
   globalThis.addEventListener("pointerup", () => { pointer.down = false; });
+  const resetHeld = () => {
+    held.clear();
+    pressed.clear();
+    pointer.down = false;
+  };
+  globalThis.addEventListener?.("blur", resetHeld);
+  globalThis.document?.addEventListener?.("visibilitychange", () => {
+    if (globalThis.document.hidden) resetHeld();
+  });
 
   return {
     isDown: (code) => held.has(code),

@@ -75,6 +75,7 @@
 .project-games :is(h2,h3) { font-weight:700; margin:8px 0; }
 .project-games ul { list-style:none; padding:0; display:grid; gap:7px; }
 .project-games li { display:flex; flex-wrap:wrap; align-items:center; gap:9px; padding:10px; border:1px solid #ffffff35; border-radius:8px; }
+.project-game-thumb { width: 96px; height: 54px; object-fit: cover; border-radius: 6px; border: 1px solid #ffffff2b; background: #070b12; }
 .project-games li a { text-decoration:underline; }
 .project-games small { color:#bac7e1; }
 .level-map-editor { margin:12px 0 17px; }
