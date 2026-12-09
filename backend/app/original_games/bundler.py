@@ -18,7 +18,9 @@ CSP_POLICY = (
 EXTERNAL_URL_RE = re.compile(r"^\s*(?:https?:|//|ws:|wss:)", re.IGNORECASE)
 CSS_EXTERNAL_URL_RE = re.compile(r"url\(\s*['\"]?\s*(?:https?:|//)", re.IGNORECASE)
 CSS_IMPORT_EXTERNAL_RE = re.compile(r"@import\s+(?:url\()?\s*['\"]?\s*(?:https?:|//)", re.IGNORECASE)
-RELATIVE_ES_IMPORT_RE = re.compile(r"^\s*import\s+[^;]*from\s+['\"]\.\.?/", re.MULTILINE)
+RELATIVE_ES_IMPORT_RE = re.compile(r"^\s*import\s+(?:[^;\n]*\bfrom\s+)?['\"]\.\.?/", re.MULTILINE)
+CLOSING_SCRIPT_RE = re.compile(r"</script", re.IGNORECASE)
+CLOSING_STYLE_RE = re.compile(r"</style", re.IGNORECASE)
 
 
 def _resolve_workspace_file(workspace: Path, base_dir: Path, raw_ref: str) -> Path:
@@ -50,11 +52,11 @@ def _pick_entry_file(workspace: Path, preferred: str) -> Path:
 def _validate_css(css_text: str) -> str:
     if CSS_EXTERNAL_URL_RE.search(css_text) or CSS_IMPORT_EXTERNAL_RE.search(css_text):
         raise ValueError("External CSS URL references are not allowed in standalone games.")
-    return css_text
+    return CLOSING_STYLE_RE.sub(r"<\\/style", css_text)
 
 
 def _escape_inline_script(source: str) -> str:
-    return source.replace("</script", "<\\/script")
+    return CLOSING_SCRIPT_RE.sub(r"<\\/script", source)
 
 
 def bundle_game_html(workspace: Path, entry_file: str = "dist/index.html") -> str:
@@ -82,7 +84,7 @@ def bundle_game_html(workspace: Path, entry_file: str = "dist/index.html") -> st
 
     for style in soup.find_all("style"):
         if style.string:
-            _validate_css(style.string)
+            style.string.replace_with(_validate_css(style.string))
 
     for tag in soup.find_all(True):
         inline_style = tag.get("style")
@@ -105,8 +107,10 @@ def bundle_game_html(workspace: Path, entry_file: str = "dist/index.html") -> st
                 inline_script["type"] = script["type"]
             inline_script.string = _escape_inline_script(content)
             script.replace_with(inline_script)
-        elif script.string and RELATIVE_ES_IMPORT_RE.search(script.string):
-            raise ValueError("Unresolved ES module import in inline <script>; use classic <script src> tags or inline code.")
+        elif script.string:
+            if RELATIVE_ES_IMPORT_RE.search(script.string):
+                raise ValueError("Unresolved ES module import in inline <script>; use classic <script src> tags or inline code.")
+            script.string.replace_with(_escape_inline_script(script.string))
 
     policy = soup.new_tag("meta", attrs={"http-equiv": "Content-Security-Policy", "content": CSP_POLICY})
     if soup.head:

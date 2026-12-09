@@ -77,6 +77,48 @@ def _host_document(game_html: str) -> str:
     )
 
 
+KEY_ALIASES = {
+    " ": "Space",
+    "space": "Space",
+    "spacebar": "Space",
+    "enter": "Enter",
+    "return": "Enter",
+    "esc": "Escape",
+    "escape": "Escape",
+    "left": "ArrowLeft",
+    "arrowleft": "ArrowLeft",
+    "right": "ArrowRight",
+    "arrowright": "ArrowRight",
+    "up": "ArrowUp",
+    "arrowup": "ArrowUp",
+    "down": "ArrowDown",
+    "arrowdown": "ArrowDown",
+    "shift": "Shift",
+    "tab": "Tab",
+}
+
+
+def _normalize_key(raw: str) -> str:
+    token = raw.split("/")[0].split(",")[0].strip()
+    mapped = KEY_ALIASES.get(token.lower())
+    if mapped:
+        return mapped
+    if len(token) == 1 and token.isalpha():
+        return f"Key{token.upper()}"
+    if len(token) == 1 and token.isdigit():
+        return f"Digit{token}"
+    return token or "Space"
+
+
+async def _focus_iframe(page) -> None:
+    try:
+        await page.locator("#game-frame").focus(timeout=2000)
+        child_frame = page.frames[-1] if len(page.frames) > 1 else page.main_frame
+        await child_frame.evaluate("() => window.focus?.()")
+    except PlaywrightError:
+        pass
+
+
 async def _capture_frame(page, path: Path) -> None:
     await page.screenshot(path=str(path), animations="allow", timeout=20000)
 
@@ -104,9 +146,18 @@ async def _drive_scenario(page, frame, action: QAControlAction):
         await page.mouse.move(820, 420, steps=6)
         await page.mouse.up()
     elif action.action == "key" and action.key:
-        await page.keyboard.down(action.key)
+        await _focus_iframe(page)
+        key = _normalize_key(action.key)
+        try:
+            await page.keyboard.down(key)
+        except PlaywrightError:
+            key = "Space"
+            await page.keyboard.down(key)
         await page.wait_for_timeout(action.hold_ms)
-        await page.keyboard.up(action.key)
+        try:
+            await page.keyboard.up(key)
+        except PlaywrightError:
+            pass
         return
     await page.wait_for_timeout(min(600, action.hold_ms))
 
@@ -143,6 +194,12 @@ async def verify_game_html(
                     server = await configure_offline_page(page, qa_dir)
                     page.on("pageerror", lambda err: console_errors.append(f"pageerror: {err}"))
                     page.on("console", lambda msg: console_errors.append(f"console.error: {msg.text}") if msg.type == "error" else None)
+                    page.on(
+                        "requestfailed",
+                        lambda req: console_errors.append(f"blocked request: {req.url}")
+                        if not req.url.startswith(("about:", "data:", "blob:"))
+                        else None,
+                    )
                     await page.set_content(_host_document(game_html), wait_until="load")
                     await page.wait_for_timeout(350)
 

@@ -151,6 +151,7 @@ async def build_package(row, lease):
                 "status",
                 "Fixing QA and visual critic findings in workspace." if attempt else "Engineering game code and running in-workspace tests.",
             )
+            artifact: BuildArtifact | None = None
             try:
                 artifact = BuildArtifact.model_validate_json(await studio_provider.run_game_studio(
                     _studio_prompt(workspace, blueprint, rev, repair_note),
@@ -159,14 +160,21 @@ async def build_package(row, lease):
                     schema=BuildArtifact,
                     timeout_seconds=settings.game_studio_timeout_seconds,
                 ))
-            except ValueError:
+            except ValueError as schema_err:
                 manifest = workspace / "artifact.json"
                 if manifest.is_file():
-                    artifact = BuildArtifact.model_validate_json(manifest.read_text(encoding="utf-8"))
-                elif last_artifact is not None:
+                    try:
+                        artifact = BuildArtifact.model_validate_json(manifest.read_text(encoding="utf-8"))
+                    except ValueError:
+                        artifact = None
+                if artifact is None:
                     artifact = last_artifact
-                else:
-                    raise
+                if artifact is None:
+                    if attempt >= max_rounds:
+                        raise
+                    await terminal_event("repair", "status", f"BuildArtifact validation failed ({schema_err}). Scheduling repair pass.")
+                    repair_note = f"Final output failed BuildArtifact schema validation: {schema_err}. Write valid `artifact.json` and emit matching raw JSON."
+                    continue
             last_artifact = artifact
 
             await terminal_event("package", "status", "Bundling self-contained HTML5 package and CSP guards.")

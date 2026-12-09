@@ -69,3 +69,26 @@ def test_bundle_rejects_oversized_output(tmp_path):
     (tmp_path / "index.html").write_text("<html><body>" + ("a" * (MAX_HTML_BYTES + 100)) + "</body></html>", encoding="utf-8")
     with pytest.raises(ValueError, match="budget"):
         bundle_game_html(tmp_path, "index.html")
+
+
+def test_bundle_escapes_uppercase_close_tags_and_blocks_side_effect_es_imports(tmp_path):
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "upper.css").write_text("/* </STYLE> */ body { color: #fff; }", encoding="utf-8")
+    (tmp_path / "src" / "upper.js").write_text("window.__TAG = '</SCRIPT>';", encoding="utf-8")
+    (tmp_path / "src" / "index.html").write_text(
+        "<!doctype html><html><head><link rel='stylesheet' href='./upper.css'></head>"
+        "<body><canvas></canvas><script src='./upper.js'></script></body></html>",
+        encoding="utf-8",
+    )
+    bundled = bundle_game_html(tmp_path, "src/index.html")
+    assert "</SCRIPT>" not in bundled
+    assert "</STYLE>" not in bundled
+    assert "<\\/script>" in bundled.lower()
+    assert "<\\/style>" in bundled.lower()
+
+    (tmp_path / "src" / "sideeffect.html").write_text(
+        "<!doctype html><html><body><script type='module'>import './boot.js';</script></body></html>",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="Unresolved ES module import"):
+        bundle_game_html(tmp_path, "src/sideeffect.html")

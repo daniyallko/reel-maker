@@ -128,3 +128,29 @@ def test_run_game_studio_extracts_embedded_json_artifact_from_prose(tmp_path, mo
     raw = asyncio.run(provider.run_game_studio("Fix", tmp_path, schema=BuildArtifact))
     parsed = BuildArtifact.model_validate_json(raw)
     assert parsed.title == "Lumenrift" and parsed.entry_file == "src/index.html"
+
+
+def test_run_game_studio_skips_non_schema_json_blocks_to_extract_valid_artifact(tmp_path, monkeypatch):
+    payload = {
+        "entry_file": "src/index.html",
+        "title": "Lumenrift II",
+        "premise": "Survive cavern swarms.",
+        "objective": "Defeat wave 5.",
+        "genre": "shooter",
+        "controls": [{"label": "Move", "keys": "WASD"}],
+        "implemented_features": ["Dash"],
+        "self_test_notes": "Clean",
+    }
+    response = (
+        "Evaluated array `[1, 2, 3]` and ran:\n```\npython qa/smoke_test.py\n```\n"
+        "Then emitted:\n```json\n" + json.dumps(payload) + "\n```"
+    )
+    events = [
+        {"event": "init", "init": {"model": "gemini-4-hydrogen-xhigh"}},
+        {"event": "result", "result": {"status": "SUCCESS", "structured_output": None, "response": response}},
+    ]
+    monkeypatch.setattr("app.studio.antigravity._process", _make_fake_process(events))
+    provider = AntigravityProvider(Settings(_env_file=None, data_dir=tmp_path, antigravity_cli_path="/bin/true"))
+    raw = asyncio.run(provider.run_game_studio("Fix", tmp_path, schema=BuildArtifact))
+    parsed = BuildArtifact.model_validate_json(raw)
+    assert parsed.title == "Lumenrift II"

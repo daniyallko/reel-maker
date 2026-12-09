@@ -6,28 +6,50 @@ import type { OriginalGame } from "@/lib/original-game";
 export function Html5GamePlayer({ game, onFrame }: { game: OriginalGame; onFrame?: (ready: boolean) => void }) {
   const stageRef = useRef<HTMLDivElement>(null);
   const frameRef = useRef<HTMLIFrameElement>(null);
+  const focusedRef = useRef(false);
   const [runKey, setRunKey] = useState(0);
   const [muted, setMuted] = useState(!game.sound);
   const [focused, setFocused] = useState(false);
 
   useEffect(() => {
+    focusedRef.current = focused;
+  }, [focused]);
+
+  useEffect(() => {
     setMuted(!game.sound);
   }, [game.build_id, game.sound]);
 
-  function postMute(nextMuted: boolean) {
-    setMuted(nextMuted);
-    frameRef.current?.contentWindow?.postMessage({ type: "STUDIO_MUTE", muted: nextMuted }, "*");
-  }
+  useEffect(() => {
+    frameRef.current?.contentWindow?.postMessage({ type: "STUDIO_MUTE", muted }, "*");
+  }, [muted]);
+
+  useEffect(() => {
+    function handleWindowBlur() {
+      if (document.activeElement === frameRef.current) {
+        focusedRef.current = true;
+        setFocused(true);
+      }
+    }
+    window.addEventListener("blur", handleWindowBlur);
+    return () => window.removeEventListener("blur", handleWindowBlur);
+  }, []);
 
   function focusGame() {
+    focusedRef.current = true;
     setFocused(true);
     frameRef.current?.focus();
     frameRef.current?.contentWindow?.focus?.();
   }
 
+  function postMute(nextMuted: boolean) {
+    setMuted(nextMuted);
+    focusGame();
+  }
+
   function restart() {
-    setRunKey((v) => v + 1);
+    focusedRef.current = true;
     setFocused(true);
+    setRunKey((v) => v + 1);
   }
 
   function toggleFullscreen() {
@@ -46,9 +68,18 @@ export function Html5GamePlayer({ game, onFrame }: { game: OriginalGame; onFrame
           title={game.title}
           srcDoc={game.html}
           tabIndex={0}
+          onFocus={() => {
+            focusedRef.current = true;
+            setFocused(true);
+          }}
+          onBlur={() => {
+            focusedRef.current = false;
+            setFocused(false);
+          }}
           onLoad={() => {
             onFrame?.(true);
             frameRef.current?.contentWindow?.postMessage({ type: "STUDIO_MUTE", muted }, "*");
+            if (focusedRef.current) focusGame();
           }}
         />
         {!focused && (

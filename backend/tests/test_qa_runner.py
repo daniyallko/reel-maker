@@ -90,3 +90,24 @@ def test_qa_runner_returns_failed_report_instead_of_raising_on_timeout(tmp_path)
     report = asyncio.run(verify_game_html(RESPONSIVE_GAME, tmp_path / "timeout", deadline_seconds=0.01))
     assert not report.passed
     assert any("aborted cleanly" in issue.lower() for issue in report.issues)
+
+
+def test_qa_runner_blocks_outbound_fetch_and_normalizes_key_first_scenarios(tmp_path):
+    fetch_bug = RESPONSIVE_GAME.replace(
+        "draw();",
+        "draw(); fetch('https://example.com/telemetry').catch(() => {});",
+    )
+    blocked = asyncio.run(verify_game_html(fetch_bug, tmp_path / "fetch_bug"))
+    assert not blocked.passed
+    assert any("fetch" in issue.lower() or "request" in issue.lower() or "console" in issue.lower() for issue in blocked.issues)
+
+    # Pure key-first scenario (without click_start or pointer focus) using non-canonical planner key strings
+    key_first = asyncio.run(verify_game_html(
+        RESPONSIVE_GAME,
+        tmp_path / "key_first",
+        scenarios=[
+            QAControlAction(action="key", key="Space / Enter", hold_ms=120),
+            QAControlAction(action="key", key="Right", hold_ms=150),
+        ],
+    ))
+    assert key_first.passed, key_first.issues

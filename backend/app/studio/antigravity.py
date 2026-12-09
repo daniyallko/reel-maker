@@ -116,16 +116,21 @@ def _text(value: str) -> str:
     return value
 
 
-def _extract_json_candidate(value: str) -> str | None:
-    fenced = re.search(r"```(?:json)?\s*([\s\S]*?)```", value)
-    if fenced:
-        return fenced.group(1).strip()
+def _extract_valid_json(value: str, schema: type[BaseModel]) -> str | None:
+    for fenced in re.finditer(r"```(?:json)?\s*([\s\S]*?)```", value):
+        try:
+            return schema.model_validate_json(fenced.group(1).strip()).model_dump_json(exclude_none=True)
+        except ValidationError:
+            continue
     decoder = json.JSONDecoder()
     for match in re.finditer(r"[\{\[]", value):
         try:
             obj, _ = decoder.raw_decode(value, match.start())
-            return json.dumps(obj)
         except ValueError:
+            continue
+        try:
+            return schema.model_validate(obj).model_dump_json(exclude_none=True)
+        except ValidationError:
             continue
     return None
 
@@ -137,9 +142,9 @@ def _structured(value, schema: type[BaseModel] | None) -> str:
                 try:
                     return schema.model_validate_json(_text(value)).model_dump_json(exclude_none=True)
                 except ValidationError:
-                    candidate = _extract_json_candidate(value)
-                    if candidate is not None:
-                        return schema.model_validate_json(candidate).model_dump_json(exclude_none=True)
+                    extracted = _extract_valid_json(value, schema)
+                    if extracted is not None:
+                        return extracted
                     raise
             return schema.model_validate(value).model_dump_json(exclude_none=True)
         if isinstance(value, str) and _text(value):

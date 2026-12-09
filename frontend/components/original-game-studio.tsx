@@ -214,9 +214,10 @@ function PackageView({ game, buildId, initialDraftId, saved, reload, selectRevis
           kind: event.kind,
         })));
         setReviseEntries(history);
-        if (next.status === "queued" || next.status === "running") {
+        setError("");
+        if (next.events.length === 100 || next.status === "queued" || next.status === "running") {
           setReviseStatus(next.retry_at ? "Auto-continuing" : "Building");
-          timer = setTimeout(pollRevision, 1200);
+          timer = setTimeout(pollRevision, next.events.length === 100 ? 0 : 1200);
         } else if (next.status === "complete") {
           setReviseStatus("Ready");
           setReviseJobId(null);
@@ -231,7 +232,11 @@ function PackageView({ game, buildId, initialDraftId, saved, reload, selectRevis
       } catch (failure) {
         if (!active) return;
         setError((failure as Error).message);
-        setReviseJobId(null);
+        if (!(failure instanceof GameRequestError) || failure.status >= 500) {
+          timer = setTimeout(pollRevision, 3500);
+        } else {
+          setReviseJobId(null);
+        }
       }
     }
     void pollRevision();

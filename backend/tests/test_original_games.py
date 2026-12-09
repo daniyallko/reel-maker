@@ -234,3 +234,53 @@ def test_worker_repair_round_recovers_artifact_when_repair_returns_prose(build_c
     done = build_client.get(f"/api/games/builds/{job_id}").json()
     assert done["status"] == "complete"
     assert studio_calls == 2 and qa_calls == 2
+
+
+def test_worker_triggers_repair_on_initial_schema_error_and_ignores_corrupt_manifest(build_client, monkeypatch):
+    from pathlib import Path
+    from app.original_games.qa_runner import QAReport
+
+    studio_calls = 0
+
+    class SchemaSlipProvider:
+        def __init__(self, settings): pass
+        async def generate(self, prompt, pictures=(), *, stage, schema):
+            if stage == "visual_review":
+                return VisualCritique(passed=True, scores={"visual_craft": 9, "readability": 9, "hud_and_ui": 9, "gameplay_dynamism": 9, "prompt_fidelity": 9}).model_dump_json()
+            return SAMPLE_BLUEPRINT.model_dump_json()
+
+        async def run_game_studio(self, prompt, workspace, *, stage, schema, timeout_seconds=None):
+            nonlocal studio_calls
+            studio_calls += 1
+            (Path(workspace) / "src").mkdir(exist_ok=True)
+            (Path(workspace) / "src" / "index.html").write_text("<html><body><canvas></canvas></body></html>", encoding="utf-8")
+            if studio_calls == 1:
+                raise ValueError("Antigravity returned output outside the stage schema.")
+            if studio_calls == 2:
+                return BuildArtifact(
+                    entry_file="src/index.html", title="Recovered V1", premise="Survive.",
+                    objective="Win.", genre="shooter", controls=[ControlBinding(label="Move", keys="WASD")],
+                ).model_dump_json()
+            # Corrupt artifact.json on repair round should fall back cleanly to last_artifact instead of crashing
+            (Path(workspace) / "artifact.json").write_text("{corrupt", encoding="utf-8")
+            raise ValueError("Antigravity returned output outside the stage schema.")
+
+    qa_calls = 0
+
+    async def fake_verify(html, workspace, scenarios=None):
+        nonlocal qa_calls
+        qa_calls += 1
+        sheet = Path(workspace) / "qa-sheet.png"
+        sheet.write_bytes(b"PNG")
+        if qa_calls == 1:
+            return QAReport(passed=False, issues=["Frozen frame."], verified_frames=4, contact_sheet_path=sheet)
+        return QAReport(passed=True, console_errors=0, canvas_changed=True, verified_frames=4, contact_sheet_path=sheet, thumbnail_data_url="data:image/jpeg;base64,AA==")
+
+    monkeypatch.setattr(worker, "AntigravityProvider", SchemaSlipProvider)
+    monkeypatch.setattr(worker, "verify_game_html", fake_verify)
+
+    job_id = create(build_client, "Test initial schema slip + corrupt manifest recovery", 9)
+    run_worker_once(job_id)
+    done = build_client.get(f"/api/games/builds/{job_id}").json()
+    assert done["status"] == "complete", done["error"]
+    assert studio_calls == 3 and qa_calls == 2
