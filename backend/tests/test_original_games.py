@@ -186,3 +186,51 @@ def test_auto_retry_from_checkpoint_on_transient_error(build_client, monkeypatch
     run_worker_once(job_id)
     first = build_client.get(f"/api/games/builds/{job_id}").json()
     assert first["status"] == "queued" and first["automatic_retries"] == 1
+
+
+def test_worker_repair_round_recovers_artifact_when_repair_returns_prose(build_client, monkeypatch):
+    from pathlib import Path
+    from app.original_games.qa_runner import QAReport
+
+    studio_calls = 0
+
+    class RepairProseProvider:
+        def __init__(self, settings): pass
+        async def generate(self, prompt, pictures=(), *, stage, schema):
+            if stage == "visual_review":
+                return VisualCritique(passed=True, scores={"visual_craft": 9, "readability": 9, "hud_and_ui": 9, "gameplay_dynamism": 9, "prompt_fidelity": 9}).model_dump_json()
+            return SAMPLE_BLUEPRINT.model_dump_json()
+
+        async def run_game_studio(self, prompt, workspace, *, stage, schema, timeout_seconds=None):
+            nonlocal studio_calls
+            studio_calls += 1
+            (Path(workspace) / "src").mkdir(exist_ok=True)
+            (Path(workspace) / "src" / "index.html").write_text("<html><body><canvas></canvas></body></html>", encoding="utf-8")
+            if studio_calls == 1:
+                art = BuildArtifact(
+                    entry_file="src/index.html", title="Cavern Drift", premise="Escape.",
+                    objective="Survive.", genre="shooter", controls=[ControlBinding(label="Move", keys="WASD")],
+                )
+                (Path(workspace) / "artifact.json").write_text(art.model_dump_json(), encoding="utf-8")
+                return art.model_dump_json()
+            raise ValueError("Antigravity returned output outside the stage schema at response (json_invalid).")
+
+    qa_calls = 0
+
+    async def fake_verify(html, workspace, scenarios=None):
+        nonlocal qa_calls
+        qa_calls += 1
+        sheet = Path(workspace) / "qa-sheet.png"
+        sheet.write_bytes(b"PNG")
+        if qa_calls == 1:
+            return QAReport(passed=False, issues=["Playwright QA aborted cleanly (TimeoutError)."], verified_frames=1, contact_sheet_path=sheet)
+        return QAReport(passed=True, console_errors=0, canvas_changed=True, verified_frames=4, contact_sheet_path=sheet, thumbnail_data_url="data:image/jpeg;base64,AA==")
+
+    monkeypatch.setattr(worker, "AntigravityProvider", RepairProseProvider)
+    monkeypatch.setattr(worker, "verify_game_html", fake_verify)
+
+    job_id = create(build_client, "Test repair prose fallback", 8)
+    run_worker_once(job_id)
+    done = build_client.get(f"/api/games/builds/{job_id}").json()
+    assert done["status"] == "complete"
+    assert studio_calls == 2 and qa_calls == 2

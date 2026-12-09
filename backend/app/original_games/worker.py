@@ -74,7 +74,8 @@ def _studio_prompt(workspace: Path, blueprint: GameBlueprint, rev: RevisionConte
         "Author clean modular code under `src/` using classic `<script src='../kit/runtime-kit.js'></script>` and "
         f"`<script src='./game.js'></script>`, run `{sys.executable} qa/smoke_test.py src/index.html` (creating `qa-title.png` "
         "and `qa-active.png` in workspace), view your captured screenshots with `read_file` to judge art/HUD/contrast quality "
-        "yourself, polish until it looks and plays like an indie release, and emit the final structured BuildArtifact JSON."
+        "yourself, polish until it looks and plays like an indie release, write the `BuildArtifact` metadata to `artifact.json` "
+        "in the workspace root, and emit the raw `BuildArtifact` JSON (with no surrounding prose or markdown fences)."
     )
     return skilled_prompt("game_studio", "\n\n".join(lines))
 
@@ -139,6 +140,7 @@ async def build_package(row, lease):
             revision_instructions=rev.instructions if rev else None,
         )
         repair_note: str | None = None
+        last_artifact: BuildArtifact | None = None
         max_rounds = settings.game_studio_repair_rounds
 
         for attempt in range(max_rounds + 1):
@@ -147,13 +149,23 @@ async def build_package(row, lease):
                 "status",
                 "Fixing QA and visual critic findings in workspace." if attempt else "Engineering game code and running in-workspace tests.",
             )
-            artifact = BuildArtifact.model_validate_json(await studio_provider.run_game_studio(
-                _studio_prompt(workspace, blueprint, rev, repair_note),
-                workspace,
-                stage="repair" if attempt else "game_studio",
-                schema=BuildArtifact,
-                timeout_seconds=settings.game_studio_timeout_seconds,
-            ))
+            try:
+                artifact = BuildArtifact.model_validate_json(await studio_provider.run_game_studio(
+                    _studio_prompt(workspace, blueprint, rev, repair_note),
+                    workspace,
+                    stage="repair" if attempt else "game_studio",
+                    schema=BuildArtifact,
+                    timeout_seconds=settings.game_studio_timeout_seconds,
+                ))
+            except ValueError:
+                manifest = workspace / "artifact.json"
+                if manifest.is_file():
+                    artifact = BuildArtifact.model_validate_json(manifest.read_text(encoding="utf-8"))
+                elif last_artifact is not None:
+                    artifact = last_artifact
+                else:
+                    raise
+            last_artifact = artifact
 
             await terminal_event("package", "status", "Bundling self-contained HTML5 package and CSP guards.")
             try:

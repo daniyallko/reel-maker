@@ -109,3 +109,54 @@ def test_run_game_studio_blocks_network_tool_calls(tmp_path, monkeypatch):
     provider = AntigravityProvider(Settings(_env_file=None, data_dir=tmp_path, antigravity_cli_path="/bin/true"))
     with pytest.raises(AntigravityError, match="read_url"):
         asyncio.run(provider.run_game_studio("Build", tmp_path, schema=BuildArtifact))
+
+
+def test_run_game_studio_extracts_embedded_json_artifact_from_prose(tmp_path, monkeypatch):
+    payload = {
+        "entry_file": "src/index.html",
+        "title": "Lumenrift",
+        "premise": "Survive cavern swarms.",
+        "objective": "Defeat wave 5.",
+        "genre": "shooter",
+        "controls": [{"label": "Move", "keys": "WASD"}],
+        "implemented_features": ["Dash"],
+        "self_test_notes": "Clean",
+    }
+
+    class FencedProc:
+        def __init__(self):
+            self.pid = 99997
+            self.stdin = self
+            self.lines = iter([
+                json.dumps({"event": "init", "init": {"model": "gemini-4-hydrogen-xhigh"}}).encode() + b"\n",
+                json.dumps({"event": "result", "result": {
+                    "status": "SUCCESS",
+                    "structured_output": None,
+                    "response": "Fixed frame time bottleneck.\n```json\n" + json.dumps(payload) + "\n```",
+                }}).encode() + b"\n",
+            ])
+        def write(self, _): pass
+        async def drain(self): pass
+        def close(self): pass
+        async def wait(self): return 0
+        @property
+        def stdout(self): return self
+        async def readline(self): return next(self.lines, b"")
+
+    from contextlib import asynccontextmanager
+    @asynccontextmanager
+    async def fake_process(*_a):
+        async def diag(): return ""
+        task = asyncio.create_task(diag())
+        try:
+            yield FencedProc(), task
+        finally:
+            if not task.done():
+                task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    monkeypatch.setattr("app.studio.antigravity._process", fake_process)
+    provider = AntigravityProvider(Settings(_env_file=None, data_dir=tmp_path, antigravity_cli_path="/bin/true"))
+    raw = asyncio.run(provider.run_game_studio("Fix", tmp_path, schema=BuildArtifact))
+    parsed = BuildArtifact.model_validate_json(raw)
+    assert parsed.title == "Lumenrift" and parsed.entry_file == "src/index.html"

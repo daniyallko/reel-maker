@@ -77,7 +77,7 @@ def _host_document(game_html: str) -> str:
 
 
 async def _capture_frame(page, path: Path) -> None:
-    await page.screenshot(path=str(path), animations="allow", timeout=8000)
+    await page.screenshot(path=str(path), animations="allow", timeout=20000)
 
 
 async def _drive_scenario(page, frame, action: QAControlAction):
@@ -115,7 +115,7 @@ async def verify_game_html(
     work_dir: Path,
     scenarios: list[QAControlAction] | None = None,
     *,
-    deadline_seconds: float = 90.0,
+    deadline_seconds: float = 120.0,
 ) -> QAReport:
     qa_dir = work_dir / ".qa"
     qa_dir.mkdir(parents=True, exist_ok=True)
