@@ -1,6 +1,8 @@
 import asyncio
 import base64
 
+from PIL import Image
+
 from app.original_games.qa_runner import verify_game_html
 from app.original_games.spec import QAControlAction
 
@@ -53,6 +55,8 @@ def test_qa_runner_passes_responsive_game_and_generates_sheet_and_thumbnail(tmp_
     assert report.canvas_changed is True
     assert report.verified_frames >= 4
     assert report.contact_sheet_path.is_file()
+    with Image.open(report.contact_sheet_path) as sheet:
+        assert sheet.size == (1280, 768)
     assert report.thumbnail_data_url.startswith("data:image/jpeg;base64,")
     assert len(base64.b64decode(report.thumbnail_data_url.split(",", 1)[1])) > 1000
 

@@ -83,8 +83,10 @@ def _studio_prompt(workspace: Path, blueprint: GameBlueprint, rev: RevisionConte
 def _critic_prompt(blueprint: GameBlueprint, qa_snapshots: list[dict]) -> str:
     return skilled_prompt(
         "game_visual_critic",
-        "Inspect the attached 2x2 gameplay contact sheet (`01 Title`, `02 Start`, `03 Active`, `04 Restart / Late`) "
-        "and judge visual craft, readability, HUD contrast/non-clipping, active gameplay movement, and prompt fidelity. "
+        "Inspect the attached 2x2 gameplay contact sheet (~2 seconds of automated playtest across `01 Title`, `02 Start`, "
+        "`03 Active`, `04 Restart / Late`, with labels placed in separate header strips above each 640x360 frame). "
+        "Judge visual craft, silhouette readability, HUD contrast/non-clipping, responsive gameplay action across panels, "
+        "and early-game alignment with the brief (do not penalize absence of late-game waves or bosses within this 2s capture). "
         "Set passed=true only if visual_craft >= 8, readability >= 8, gameplay_dynamism >= 8, all scores >= 7, and zero defects remain.\n"
         + json.dumps({
             "title": blueprint.title,

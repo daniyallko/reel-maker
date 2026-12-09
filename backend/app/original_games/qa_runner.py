@@ -45,16 +45,17 @@ def _image_metrics(path_a: Path, path_b: Path) -> tuple[float, float]:
 
 
 def _build_contact_sheet_and_thumb(frames: list[tuple[str, Path]], out_dir: Path) -> tuple[Path, str]:
-    sheet = Image.new("RGB", (1280, 720), "#0a0f18")
+    header_h = 24
+    sheet = Image.new("RGB", (1280, 2 * (360 + header_h)), "#0a0f18")
     draw = ImageDraw.Draw(sheet)
     for index, (label, path) in enumerate(frames[:4]):
         with Image.open(path) as img:
             tile = img.convert("RGB").resize((640, 360), Image.Resampling.LANCZOS)
         x = (index % 2) * 640
-        y = (index // 2) * 360
-        sheet.paste(tile, (x, y))
-        draw.rectangle([x + 12, y + 10, x + 190, y + 34], fill="#090d14")
-        draw.text((x + 20, y + 15), label, fill="#8fe7d2")
+        band_y = (index // 2) * (360 + header_h)
+        draw.rectangle([x, band_y, x + 639, band_y + header_h - 1], fill="#090d14")
+        draw.text((x + 12, band_y + 6), label, fill="#8fe7d2")
+        sheet.paste(tile, (x, band_y + header_h))
     sheet_path = out_dir / "qa-sheet.png"
     sheet.save(sheet_path, "PNG")
 
