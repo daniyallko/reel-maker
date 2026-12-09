@@ -1,4 +1,5 @@
 import asyncio
+from contextlib import asynccontextmanager
 import json
 
 import pytest
@@ -6,6 +7,51 @@ import pytest
 from app.config import Settings
 from app.original_games.spec import BuildArtifact
 from app.studio.antigravity import AntigravityError, AntigravityProvider, STUDIO_TOOL_PERMISSIONS
+
+
+class _FakeProc:
+    def __init__(self, events):
+        self.pid = 99999
+        self.returncode = 0
+        self.stdin = self
+        self.lines = iter([json.dumps(event).encode() + b"\n" for event in events])
+
+    def write(self, _data):
+        pass
+
+    async def drain(self):
+        pass
+
+    def close(self):
+        pass
+
+    async def wait(self):
+        return 0
+
+    @property
+    def stdout(self):
+        return self
+
+    async def readline(self):
+        return next(self.lines, b"")
+
+
+def _make_fake_process(events, seen_args=None):
+    @asynccontextmanager
+    async def fake_process(_exe, args, directory, _env):
+        if seen_args is not None:
+            seen_args.append((args, directory))
+        async def diag():
+            return ""
+        task = asyncio.create_task(diag())
+        try:
+            yield _FakeProc(events), task
+        finally:
+            if not task.done():
+                task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    return fake_process
 
 
 def test_studio_tool_permissions_allow_local_tools_but_deny_network_urls():
@@ -18,59 +64,24 @@ def test_studio_tool_permissions_allow_local_tools_but_deny_network_urls():
 
 def test_run_game_studio_invokes_auto_mode_and_parses_artifact(tmp_path, monkeypatch):
     seen_args = []
-
-    class FakeProc:
-        def __init__(self):
-            self.pid = 99999
-            self.returncode = 0
-            self.stdin = self
-            self.lines = iter([
-                json.dumps({"event": "init", "init": {"model": "gemini-4-hydrogen-xhigh"}}).encode() + b"\n",
-                json.dumps({"event": "step_update", "step_update": {"tool_name": "write_file", "state": "DONE"}}).encode() + b"\n",
-                json.dumps({"event": "result", "result": {
-                    "status": "SUCCESS",
-                    "structured_output": {
-                        "entry_file": "dist/index.html",
-                        "title": "Pulse Grid",
-                        "premise": "Survive vector waves.",
-                        "objective": "Reach wave 5.",
-                        "genre": "shooter",
-                        "controls": [{"label": "Move", "keys": "WASD"}],
-                        "implemented_features": ["Wave spawner"],
-                        "self_test_notes": "Passed.",
-                    },
-                }}).encode() + b"\n",
-            ])
-
-        def write(self, _data):
-            pass
-
-        async def drain(self):
-            pass
-
-        def close(self):
-            pass
-
-        async def wait(self):
-            return 0
-
-        @property
-        def stdout(self):
-            return self
-
-        async def readline(self):
-            return next(self.lines, b"")
-
-    from contextlib import asynccontextmanager
-
-    @asynccontextmanager
-    async def fake_process(exe, args, directory, env):
-        seen_args.append((args, directory))
-        async def diag():
-            return ""
-        yield FakeProc(), diag()
-
-    monkeypatch.setattr("app.studio.antigravity._process", fake_process)
+    events = [
+        {"event": "init", "init": {"model": "gemini-4-hydrogen-xhigh"}},
+        {"event": "step_update", "step_update": {"tool_name": "write_file", "state": "DONE"}},
+        {"event": "result", "result": {
+            "status": "SUCCESS",
+            "structured_output": {
+                "entry_file": "dist/index.html",
+                "title": "Pulse Grid",
+                "premise": "Survive vector waves.",
+                "objective": "Reach wave 5.",
+                "genre": "shooter",
+                "controls": [{"label": "Move", "keys": "WASD"}],
+                "implemented_features": ["Wave spawner"],
+                "self_test_notes": "Passed.",
+            },
+        }},
+    ]
+    monkeypatch.setattr("app.studio.antigravity._process", _make_fake_process(events, seen_args))
     provider = AntigravityProvider(Settings(_env_file=None, data_dir=tmp_path, antigravity_cli_path="/bin/true"))
     raw = asyncio.run(provider.run_game_studio("Build Pulse Grid", tmp_path, schema=BuildArtifact, timeout_seconds=120))
     parsed = BuildArtifact.model_validate_json(raw)
@@ -83,29 +94,11 @@ def test_run_game_studio_invokes_auto_mode_and_parses_artifact(tmp_path, monkeyp
 
 
 def test_run_game_studio_blocks_network_tool_calls(tmp_path, monkeypatch):
-    class NetToolProc:
-        def __init__(self):
-            self.pid = 99998
-            self.stdin = self
-            self.lines = iter([
-                json.dumps({"event": "init", "init": {"model": "gemini-4-hydrogen-xhigh"}}).encode() + b"\n",
-                json.dumps({"event": "step_update", "step_update": {"tool_name": "read_url", "state": "RUNNING"}}).encode() + b"\n",
-            ])
-        def write(self, _): pass
-        async def drain(self): pass
-        def close(self): pass
-        async def wait(self): return 0
-        @property
-        def stdout(self): return self
-        async def readline(self): return next(self.lines, b"")
-
-    from contextlib import asynccontextmanager
-    @asynccontextmanager
-    async def fake_process(*_a):
-        async def diag(): return ""
-        yield NetToolProc(), diag()
-
-    monkeypatch.setattr("app.studio.antigravity._process", fake_process)
+    events = [
+        {"event": "init", "init": {"model": "gemini-4-hydrogen-xhigh"}},
+        {"event": "step_update", "step_update": {"tool_name": "read_url", "state": "RUNNING"}},
+    ]
+    monkeypatch.setattr("app.studio.antigravity._process", _make_fake_process(events))
     provider = AntigravityProvider(Settings(_env_file=None, data_dir=tmp_path, antigravity_cli_path="/bin/true"))
     with pytest.raises(AntigravityError, match="read_url"):
         asyncio.run(provider.run_game_studio("Build", tmp_path, schema=BuildArtifact))
@@ -122,40 +115,15 @@ def test_run_game_studio_extracts_embedded_json_artifact_from_prose(tmp_path, mo
         "implemented_features": ["Dash"],
         "self_test_notes": "Clean",
     }
-
-    class FencedProc:
-        def __init__(self):
-            self.pid = 99997
-            self.stdin = self
-            self.lines = iter([
-                json.dumps({"event": "init", "init": {"model": "gemini-4-hydrogen-xhigh"}}).encode() + b"\n",
-                json.dumps({"event": "result", "result": {
-                    "status": "SUCCESS",
-                    "structured_output": None,
-                    "response": "Fixed frame time bottleneck.\n```json\n" + json.dumps(payload) + "\n```",
-                }}).encode() + b"\n",
-            ])
-        def write(self, _): pass
-        async def drain(self): pass
-        def close(self): pass
-        async def wait(self): return 0
-        @property
-        def stdout(self): return self
-        async def readline(self): return next(self.lines, b"")
-
-    from contextlib import asynccontextmanager
-    @asynccontextmanager
-    async def fake_process(*_a):
-        async def diag(): return ""
-        task = asyncio.create_task(diag())
-        try:
-            yield FencedProc(), task
-        finally:
-            if not task.done():
-                task.cancel()
-            await asyncio.gather(task, return_exceptions=True)
-
-    monkeypatch.setattr("app.studio.antigravity._process", fake_process)
+    events = [
+        {"event": "init", "init": {"model": "gemini-4-hydrogen-xhigh"}},
+        {"event": "result", "result": {
+            "status": "SUCCESS",
+            "structured_output": None,
+            "response": "Fixed frame time bottleneck.\n```json\n" + json.dumps(payload) + "\n```",
+        }},
+    ]
+    monkeypatch.setattr("app.studio.antigravity._process", _make_fake_process(events))
     provider = AntigravityProvider(Settings(_env_file=None, data_dir=tmp_path, antigravity_cli_path="/bin/true"))
     raw = asyncio.run(provider.run_game_studio("Fix", tmp_path, schema=BuildArtifact))
     parsed = BuildArtifact.model_validate_json(raw)
